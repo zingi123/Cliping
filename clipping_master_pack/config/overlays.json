@@ -1,0 +1,39 @@
+{
+  "status": "DESIGN SUGGESTION. vidIQ breakout search showed 'Top 5 funniest moments' ranking compilations as the dominant format in gaming clips (title on top, numbered list 1-5 on the left). Exact layout was not measured; positions below are our proposal. OPTIONAL feature.",
+  "top_n_list": {
+    "enabled_by_default": false,
+    "title_banner": {
+      "rect": [
+        40,
+        70,
+        1000,
+        150
+      ],
+      "font": "anton_bounce",
+      "size_max": 90,
+      "align": "center"
+    },
+    "rank_list": {
+      "anchor": "left",
+      "x": 36,
+      "y_start": 420,
+      "row_h": 130,
+      "max_items": 5,
+      "number_font": "Anton",
+      "number_size": 84,
+      "stroke": [
+        "#000000",
+        10
+      ],
+      "colors": [
+        "#FF3B5C",
+        "#FF9500",
+        "#FFE600",
+        "#22E05A",
+        "#00C2FF"
+      ],
+      "active_row_scale": 1.25
+    },
+    "safe_zone": "keep rank list out of bottom 15% and right 12%"
+  }
+}

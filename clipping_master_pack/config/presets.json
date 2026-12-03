@@ -1,0 +1,91 @@
+{
+  "default_preset": "gaming_clip",
+  "presets": {
+    "gaming_clip": {
+      "description": "Streamer / gaming clip Shorts (facecam + gameplay).",
+      "moment_weights": {
+        "punchline": 0.25,
+        "face_reaction": 0.3,
+        "gameplay_action": 0.3,
+        "calm_story": 0.15
+      },
+      "style_weights": {
+        "montserrat_pop": 0.175,
+        "anton_bounce": 0.175,
+        "archivo_glow": 0.175,
+        "poppins_italic_bounce": 0.175,
+        "bangers_typewriter": 0.0429,
+        "bebas_slide": 0.0429,
+        "marker_wipe": 0.0429,
+        "lobster_fade": 0.0429,
+        "pacifico_fade": 0.0429,
+        "righteous_wobble": 0.0429,
+        "font_mix_bounce_out": 0.0429
+      },
+      "sfx_density_by_moment": {
+        "punchline": "standard",
+        "face_reaction": "light",
+        "gameplay_action": "standard",
+        "calm_story": "minimal"
+      },
+      "effects_by_moment": {
+        "punchline": [
+          "zoom_punch"
+        ],
+        "face_reaction": [],
+        "gameplay_action": [],
+        "calm_story": []
+      },
+      "meme_insert_probability": 0.2,
+      "music_probability": 0.6,
+      "clip_length_sec": [
+        25,
+        60
+      ],
+      "hook_sec": 3
+    },
+    "general_variety": {
+      "description": "Any clip type: all styles equally likely.",
+      "moment_weights": {
+        "punchline": 0.25,
+        "face_reaction": 0.25,
+        "gameplay_action": 0.25,
+        "calm_story": 0.25
+      },
+      "style_weights": {
+        "montserrat_pop": 0.0909,
+        "anton_bounce": 0.0909,
+        "archivo_glow": 0.0909,
+        "poppins_italic_bounce": 0.0909,
+        "bangers_typewriter": 0.0909,
+        "bebas_slide": 0.0909,
+        "marker_wipe": 0.0909,
+        "lobster_fade": 0.0909,
+        "pacifico_fade": 0.0909,
+        "righteous_wobble": 0.0909,
+        "font_mix_bounce_out": 0.0909
+      },
+      "sfx_density_by_moment": {
+        "punchline": "standard",
+        "face_reaction": "light",
+        "gameplay_action": "standard",
+        "calm_story": "minimal"
+      },
+      "effects_by_moment": {
+        "punchline": [
+          "zoom_punch"
+        ],
+        "face_reaction": [],
+        "gameplay_action": [],
+        "calm_story": []
+      },
+      "meme_insert_probability": 0.1,
+      "music_probability": 0.5,
+      "clip_length_sec": [
+        20,
+        60
+      ],
+      "hook_sec": 3
+    }
+  }
+}

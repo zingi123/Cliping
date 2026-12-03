@@ -1,0 +1,29 @@
+{
+  "goal": "Pick a different-looking recipe (layout + subtitle style/font/animation + SFX density + effects + music) for every clip so a batch never looks repetitive.",
+  "per_clip_choices": [
+    "layout",
+    "style (font+colors+animation are bundled in the style)",
+    "sfx_density",
+    "effects",
+    "music_on_off"
+  ],
+  "hard_rules": [
+    "no same layout in two consecutive clips",
+    "no same subtitle style in two consecutive clips",
+    "no same animation in two consecutive clips",
+    "styles marked use_only_for=punchline are allowed only when moment == punchline",
+    "styles whose font file is missing are skipped automatically (unless allow_missing_fonts=true)",
+    "a batch of 9 or more clips must use at least 5 different layouts and at least min(5, usable styles) different styles (relaxed automatically while subtitle fonts are missing)",
+    "key word color must contrast with the frame (tool decides at render time)"
+  ],
+  "soft_rules_weighting": [
+    "pick weights come from the preset (style_weights, moment_weights)",
+    "items already used in the batch get lower weight: weight / (1 + times_used)^1.5 (layouts: ^2)",
+    "layout is chosen only from the pool of the clip's moment (layouts.json -> moment_pools)"
+  ],
+  "locks": "The user may lock any of: layout, style, sfx_density, preset, music. A locked value is never randomized (consecutive-repeat rules then do not apply to that field).",
+  "seed": "Optional integer. Same seed + same inputs = same recipes (reproducible). No seed = different every run.",
+  "history": "Pass the last recipe of the previous batch as history so rules also hold across batches/days.",
+  "retries": 500,
+  "reference_implementation": "tools/pick_combo.py (tested by tools/test_pick_combo.py)"
+}

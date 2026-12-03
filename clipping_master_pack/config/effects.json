@@ -1,0 +1,33 @@
+{
+  "status": "Observed in vidIQ analysis: punch-in zooms on expressions, B&W/desaturated flashbacks, short meme inserts. Exact numbers below are suggested defaults, not measured.",
+  "zoom_punch": {
+    "scale_from": 1.0,
+    "scale_to": 1.12,
+    "dur_sec": 0.12,
+    "hold_sec": 0.4,
+    "on": "punchline",
+    "sync_sfx": "hit"
+  },
+  "bw_fail": {
+    "saturation": 0.0,
+    "dur_sec": 1.2,
+    "on": "fail_moment",
+    "sync_sfx": "sad_trombone or record_scratch"
+  },
+  "meme_insert": {
+    "dur_sec": [
+      0.5,
+      1.5
+    ],
+    "probability": 0.2,
+    "on": [
+      "punchline",
+      "face_reaction"
+    ],
+    "note": "only with royalty-free/own images; never copyrighted characters"
+  },
+  "hard_cut_end": {
+    "enabled": true,
+    "note": "most analysed Shorts ended with a hard cut, some looped; keep 0.5 s silent tail from sfx_plan.json"
+  }
+}

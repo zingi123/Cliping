@@ -1,0 +1,89 @@
+{
+  "canvas": {
+    "w": 1080,
+    "h": 1920,
+    "format": "[x,y,w,h] px, origin top-left"
+  },
+  "safe_zone": {
+    "bottom_percent": 15,
+    "right_percent": 12
+  },
+  "active_layouts_only": [
+    "split_50",
+    "game_big",
+    "cam_bottom"
+  ],
+  "layouts": [
+    {
+      "id": "split_50",
+      "game": [
+        0,
+        960,
+        1080,
+        960
+      ],
+      "cam": [
+        0,
+        0,
+        1080,
+        960
+      ]
+    },
+    {
+      "id": "game_big",
+      "game": [
+        0,
+        614,
+        1080,
+        1306
+      ],
+      "cam": [
+        0,
+        0,
+        1080,
+        614
+      ]
+    },
+    {
+      "id": "cam_bottom",
+      "game": [
+        0,
+        0,
+        1080,
+        1114
+      ],
+      "cam": [
+        0,
+        1114,
+        1080,
+        806
+      ]
+    }
+  ],
+  "notes": [
+    "All rects are [x,y,w,h] px on a 1080x1920 canvas, origin top-left.",
+    "cam_src and game_src crops are configurable per source video.",
+    "Keep faces/key text out of bottom 15% and right 12% (Shorts UI). If cam_corner collides, shift it left.",
+    "Observed by vidIQ research: top-facecam/bottom-content split-screen is the most common layout in breakout streamer Shorts; some start fullscreen face as a hook, some use a PiP facecam in the top-right.",
+    "Restricted to the 3 active layouts only: split_50, game_big, cam_bottom."
+  ],
+  "moment_pools": {
+    "punchline": [
+      "split_50"
+    ],
+    "face_reaction": [
+      "split_50"
+    ],
+    "gameplay_action": [
+      "game_big",
+      "split_50"
+    ],
+    "calm_story": [
+      "cam_bottom",
+      "split_50"
+    ],
+    "wide_16_9": [
+      "game_big"
+    ]
+  }
+}

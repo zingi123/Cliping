@@ -1,0 +1,90 @@
+{
+  "max_in_duration_sec": 0.5,
+  "word_timing": "sync to word-level timestamps of the speech (word appears when spoken)",
+  "animations": {
+    "word_pop": {
+      "in": "scale",
+      "keys": [
+        0.5,
+        1.1,
+        1.0
+      ],
+      "dur": 0.2,
+      "per": "word"
+    },
+    "bounce_in": {
+      "in": "translate_y",
+      "from": 120,
+      "overshoot": true,
+      "dur": 0.25,
+      "per": "word"
+    },
+    "pop_wobble": {
+      "in": "scale",
+      "from": 0.5,
+      "dur": 0.3,
+      "wobble_deg": 4,
+      "wobble_cycles": 2,
+      "per": "word"
+    },
+    "slide_up": {
+      "in": "translate_y",
+      "from": 40,
+      "dur": 0.3,
+      "ease": "out",
+      "per": "word"
+    },
+    "fade_stretch": {
+      "in": "fade_scale",
+      "scale_from": 0.95,
+      "dur": 0.2,
+      "per": "word"
+    },
+    "minimal_fade": {
+      "in": "fade",
+      "dur": 0.15,
+      "per": "word"
+    },
+    "wipe": {
+      "in": "reveal_x",
+      "dur": 0.4,
+      "ease": "out",
+      "per": "phrase"
+    },
+    "typewriter_bounce": {
+      "in": "reveal_chars",
+      "dur_per_char": 0.05,
+      "last_word": {
+        "bounce": true,
+        "dur": 0.25
+      }
+    },
+    "bounce_out": {
+      "in": "scale",
+      "from": 0.5,
+      "dur": 0.25,
+      "out": "bounce",
+      "out_dur": 0.25,
+      "per": "word"
+    },
+    "zoom_punch": {
+      "in": "scale",
+      "from": 1.9,
+      "dur": 0.15,
+      "use": "punchline_override"
+    },
+    "glitch": {
+      "in": "rgb_split",
+      "split_px": 10,
+      "dur": 0.3,
+      "use": "punchline_override"
+    },
+    "key_shake": {
+      "target": "key_word",
+      "shake_px": 8,
+      "rotate_deg": 4,
+      "dur": 0.4,
+      "use": "optional_extra"
+    }
+  }
+}

@@ -1,0 +1,172 @@
+{
+  "mix": {
+    "target_lufs": -14,
+    "voice_db": 0,
+    "sfx_db_below_voice": [
+      -12,
+      -18
+    ],
+    "music_db_below_voice": [
+      -25,
+      -30
+    ],
+    "music_duck_db": -8,
+    "duck_len_sec": 0.3,
+    "sfx_highpass_hz": 150,
+    "sfx_highpass_exempt": [
+      "hit",
+      "boom",
+      "bass_drop",
+      "heartbeat",
+      "ambient_hum",
+      "sad_trombone"
+    ],
+    "highpass_note": "High-pass 150 Hz applies to every SFX EXCEPT the low-frequency ones listed in sfx_highpass_exempt (otherwise bass_drop/hit lose their punch)."
+  },
+  "limits": {
+    "max_sfx_per_30s": 8,
+    "min_gap_loud_sec": 3,
+    "sfx_len_sec": [
+      0.3,
+      1.0
+    ],
+    "silent_tail_sec": 0.5,
+    "max_accents_per_10s": 2
+  },
+  "timing": {
+    "lead_frames": 2,
+    "never_on_key_word": true
+  },
+  "variation": {
+    "variants_per_type": 3,
+    "pitch_random": 0.05,
+    "volume_random_db": 2
+  },
+  "timeline": [
+    {
+      "at": "0.0s",
+      "type": "hook",
+      "sfx": [
+        "whoosh",
+        "hit"
+      ],
+      "level_db": -10
+    },
+    {
+      "at": "keyword",
+      "type": "accent",
+      "sfx": [
+        "pop",
+        "ding"
+      ],
+      "level_db": -18
+    },
+    {
+      "at": "layout_or_zoom_change",
+      "type": "move",
+      "sfx": [
+        "whoosh",
+        "swipe"
+      ],
+      "level_db": -14
+    },
+    {
+      "at": "punchline-1.5s",
+      "type": "riser",
+      "sfx": [
+        "riser"
+      ],
+      "len_sec": 1.5,
+      "level_db": -16
+    },
+    {
+      "at": "punchline-0.4s",
+      "type": "silence",
+      "music_mute_sec": 0.4
+    },
+    {
+      "at": "punchline",
+      "type": "peak",
+      "layers": [
+        "hit",
+        "bass_drop",
+        "air"
+      ],
+      "level_db": -8,
+      "zoom_punch": true
+    },
+    {
+      "at": "punchline+0.3s",
+      "type": "reaction",
+      "sfx": [
+        "laugh_short",
+        "record_scratch",
+        "sad_trombone"
+      ],
+      "level_db": -15
+    },
+    {
+      "at": "end-0.5s",
+      "type": "tail",
+      "silence": true
+    }
+  ],
+  "event_map": {
+    "scene_change": "whoosh",
+    "subtitle_keyword": "pop",
+    "number_or_key": "ding",
+    "punchline": "boom",
+    "awkward": "record_scratch",
+    "fail": "sad_trombone"
+  },
+  "clip_type_presets": {
+    "comedy": "6-8",
+    "shock": "5-6",
+    "emotional": "2-3 (ambient, heartbeat only)",
+    "gameplay_action": "6-8"
+  },
+  "density_presets": {
+    "minimal": {
+      "max_per_30s": 3,
+      "use": [
+        "ambient_hum",
+        "heartbeat",
+        "pop"
+      ],
+      "note": "emotional / calm clips"
+    },
+    "light": {
+      "max_per_30s": 5,
+      "use": [
+        "whoosh",
+        "pop",
+        "hit",
+        "ding"
+      ],
+      "note": "DEFAULT for streamer reaction clips: keep the original stream audio (screams, cheers) as the main sound"
+    },
+    "standard": {
+      "max_per_30s": 8,
+      "use": "all",
+      "note": "punchline-heavy or gameplay action clips"
+    }
+  },
+  "research_note": "vidIQ analysis of breakout streamer Shorts: most relied on original stream audio and only a few artificial SFX (whoosh on cuts, thud/bass drop on punchlines, ding, record scratch). Hence 'light' is the default; 'standard' only when the clip needs it.",
+  "music": {
+    "probability": 0.6,
+    "genre": "low-volume trap / hip-hop beat",
+    "level_db_below_voice": [
+      -25,
+      -30
+    ],
+    "note": "3 of 5 analysed breakout clips had a quiet beat. Tiny sample: tune by your own analytics. Use only licensed/royalty-free music."
+  },
+  "mastering_chain": {
+    "order": [
+      "acompressor threshold=-24dB ratio=4 attack=5 release=80 makeup=4",
+      "alimiter limit=0.89",
+      "loudnorm two-pass I=-14 TP=-1.5 LRA=11 (linear)"
+    ],
+    "why": "Punchy SFX-heavy clips undershoot the target with loudnorm alone (demo measured -16 LUFS because of the true-peak limit). With the compressor+limiter first, the demo measured -13.7 LUFS."
+  }
+}

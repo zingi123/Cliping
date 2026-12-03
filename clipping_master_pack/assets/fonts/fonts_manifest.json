@@ -1,0 +1,82 @@
+[
+  {
+    "style": "montserrat_pop",
+    "font": "Montserrat Black",
+    "file": "assets/fonts/Montserrat-Variable.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Montserrat"
+  },
+  {
+    "style": "anton_bounce",
+    "font": "Anton",
+    "file": "assets/fonts/Anton-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Anton"
+  },
+  {
+    "style": "archivo_glow",
+    "font": "Archivo Black",
+    "file": "assets/fonts/ArchivoBlack-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Archivo"
+  },
+  {
+    "style": "poppins_italic_bounce",
+    "font": "Poppins ExtraBold Italic",
+    "file": "assets/fonts/Poppins-BoldItalic.ttf",
+    "status": "approved_fallback",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Poppins"
+  },
+  {
+    "style": "bangers_typewriter",
+    "font": "Bangers",
+    "file": "assets/fonts/Bangers-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Bangers"
+  },
+  {
+    "style": "bebas_slide",
+    "font": "Bebas Neue",
+    "file": "assets/fonts/BebasNeue-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Bebas+Neue"
+  },
+  {
+    "style": "marker_wipe",
+    "font": "Permanent Marker",
+    "file": "assets/fonts/PermanentMarker-Regular.ttf",
+    "status": "included",
+    "license": "Apache License 2.0 (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Permanent+Marker"
+  },
+  {
+    "style": "lobster_fade",
+    "font": "Lobster",
+    "file": "assets/fonts/Lobster-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Lobster"
+  },
+  {
+    "style": "pacifico_fade",
+    "font": "Pacifico",
+    "file": "assets/fonts/Pacifico-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Pacifico"
+  },
+  {
+    "style": "righteous_wobble",
+    "font": "Righteous",
+    "file": "assets/fonts/Righteous-Regular.ttf",
+    "status": "included",
+    "license": "SIL OFL (free for commercial use)",
+    "source": "https://fonts.google.com/specimen/Righteous"
+  }
+]

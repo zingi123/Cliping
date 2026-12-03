@@ -1,0 +1,64 @@
+{
+  "source": "Decisions and advice from the conversation (general YouTube practice, not guarantees). Check YouTube's current policies yourself.",
+  "channel_strategy": {
+    "main_channel": "Keep ONE main channel. Clean the old content of the ~1k-subscriber channel (delete or set videos Private, rename) rather than deleting the channel.",
+    "backup_before_delete": "Download anything you want to keep (Google Takeout) before deleting; deletion is permanent. Deleted handles can be taken by others.",
+    "banned_channels": "Do not create new channels to evade a ban; it can get the whole Google account closed.",
+    "multiple_channels": "Prefer 1 channel per niche. Do NOT post the same clips on several channels. If you run several, give each different clips/hooks/titles/thumbnails; risky clip channels should use a separate Google account.",
+    "account_safety": "Enable 2-Step Verification, verify phone number, check Studio for strikes/issues."
+  },
+  "posting": {
+    "start_per_day": [
+      1,
+      2
+    ],
+    "max_per_day_after_2_weeks": [
+      3,
+      5
+    ],
+    "batch": "One 1-2 hour live -> cut 8-9 clips. Spread them over about 3 days (about 3 per day). Alternate sources/streams; do not post 3-5 clips of the same live back to back.",
+    "decide_by_analytics": "After 2 weeks look at retention and views; raise volume only if retention is good. Quality over quantity.",
+    "times": "Spread posts across the day (e.g. morning, noon, evening), never all at once."
+  },
+  "uniqueness": {
+    "same_outfit_ok": true,
+    "must_differ": [
+      "hook (first 3 s)",
+      "title",
+      "thumbnail frame (different emotion)",
+      "layout",
+      "subtitle style",
+      "clip length"
+    ],
+    "check": "Place the 9 clips side by side: can you tell them apart from the first 3 seconds?"
+  },
+  "copyright": {
+    "risk": "Clips of other people's streams can get Content ID claims, manual takedowns, strikes (3 strikes = channel removed) and 'reused content' demonetization. Editing heavily does NOT make it legal.",
+    "do": [
+      "ask the streamer for permission (many welcome clips); keep the proof",
+      "credit the original channel in the description",
+      "add real transformative value: commentary, Khmer/English translation, analysis",
+      "prefer creators with an official clip program"
+    ],
+    "music": "Reduce/mute copyrighted stream music; use royalty-free music only. No famous songs.",
+    "sfx": "Use only the royalty-free files in assets/sfx or other CC0 / licensed sources."
+  },
+  "title_and_hook_patterns_vidiq": {
+    "sample": "10 breakout streamer Shorts (round 2) + 3 earlier analysed Shorts",
+    "length_sec": {
+      "range_in_sample": [
+        29,
+        77
+      ],
+      "typical": [
+        30,
+        60
+      ],
+      "median_in_sample": 45
+    },
+    "titles": "short, emotional/curiosity, often one emoji (6 of 10 in the sample), hashtags in 3 of 10",
+    "hook": "first 3 s = the setup/question or a loud reaction (e.g. 'And the winner is...'); start with the payoff or tension, not an intro",
+    "captions_not_mandatory": "One breakout clip from a 704-subscriber channel (341K views) used no captions at all: captions help but content/moment matters more.",
+    "caution": "Small sample, descriptive only."
+  }
+}

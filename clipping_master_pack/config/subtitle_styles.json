@@ -1,0 +1,273 @@
+{
+  "supersedes": "ALL earlier subtitle style lists from the conversation (the 9-style list, the 'clean' list, the table list). This file is the single final list: 4 core + 7 extra = 11 styles.",
+  "common": {
+    "language": "en",
+    "position_y_percent": 62,
+    "max_width_percent": 88,
+    "max_lines": 2,
+    "max_words_per_line": 4,
+    "word_level_sync": true,
+    "background_box": false,
+    "always_black_stroke": true
+  },
+  "size_rule": "size_max is a ceiling at canvas 1080x1920. Use the largest size (<= size_max) so that the longest line is <= 88% of canvas width. Sizes for fonts that were not rendered here are estimates.",
+  "key_word_rule": "one key word per line gets key_color (styles with key_color). montserrat_pop highlights the word being spoken (active_color). Key words = emotion words, numbers, names. Pick a key color that contrasts with the frame.",
+  "fallback_fonts": [
+    "Impact",
+    "Arial Black"
+  ],
+  "styles": [
+    {
+      "id": "montserrat_pop",
+      "group": "core",
+      "font": "Montserrat Black",
+      "font_file": "assets/fonts/Montserrat-Variable.ttf",
+      "font_weight": 900,
+      "font_status": "included",
+      "size_max": 112,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "active_color": "#FFEB3B",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "animation": "word_pop",
+      "best_for": "gameplay, education, high-energy talk"
+    },
+    {
+      "id": "anton_bounce",
+      "group": "core",
+      "font": "Anton",
+      "font_file": "assets/fonts/Anton-Regular.ttf",
+      "font_status": "included",
+      "size_max": 170,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "key_color": "#FF0000",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "bounce_in",
+      "best_for": "punchlines, reactions, hype"
+    },
+    {
+      "id": "archivo_glow",
+      "group": "core",
+      "font": "Archivo Black",
+      "font_file": "assets/fonts/ArchivoBlack-Regular.ttf",
+      "font_status": "included",
+      "size_max": 112,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "stroke": [
+        "#000000",
+        9
+      ],
+      "glow": [
+        "#00E676",
+        18,
+        0.8
+      ],
+      "animation": "pop_wobble",
+      "best_for": "gaming action, comedy, high energy"
+    },
+    {
+      "id": "poppins_italic_bounce",
+      "group": "core",
+      "font": "Poppins ExtraBold Italic",
+      "font_file": "assets/fonts/Poppins-BoldItalic.ttf",
+      "font_status": "approved_fallback",
+      "font_note": "ExtraBold Italic file not available; Poppins Bold Italic is the approved temporary fallback (shown in the preview video). Replace with the real file when you have it.",
+      "size_max": 114,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "key_color": "#FF4D6D",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "bounce_in",
+      "best_for": "reactions, punchlines"
+    },
+    {
+      "id": "bangers_typewriter",
+      "group": "extra",
+      "font": "Bangers",
+      "font_file": "assets/fonts/Bangers-Regular.ttf",
+      "font_status": "included",
+      "size_max": 120,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "key_color": "#FF1744",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "rotate": -3,
+      "animation": "typewriter_bounce",
+      "best_for": "comedy, challenges, cartoon energy"
+    },
+    {
+      "id": "bebas_slide",
+      "group": "extra",
+      "font": "Bebas Neue",
+      "font_file": "assets/fonts/BebasNeue-Regular.ttf",
+      "font_status": "included",
+      "size_max": 170,
+      "case": "upper",
+      "line_colors": [
+        "#FFEB3B",
+        "#FFFFFF"
+      ],
+      "lines": 2,
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "slide_up",
+      "best_for": "sports, motivation, calm clips"
+    },
+    {
+      "id": "marker_wipe",
+      "group": "extra",
+      "font": "Permanent Marker",
+      "font_file": "assets/fonts/PermanentMarker-Regular.ttf",
+      "font_status": "included",
+      "size_max": 100,
+      "case": "normal",
+      "fill": "#FFE600",
+      "key_color": "#FFFFFF",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "wipe",
+      "best_for": "light comedy, storytelling"
+    },
+    {
+      "id": "lobster_fade",
+      "group": "extra",
+      "font": "Lobster",
+      "font_file": "assets/fonts/Lobster-Regular.ttf",
+      "font_status": "included",
+      "size_max": 120,
+      "case": "normal",
+      "fill": "#FFFFFF",
+      "key_color": "#FF6FB5",
+      "stroke": [
+        "#000000",
+        14
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "fade_stretch",
+      "best_for": "emotional, soft moments"
+    },
+    {
+      "id": "pacifico_fade",
+      "group": "extra",
+      "font": "Pacifico",
+      "font_file": "assets/fonts/Pacifico-Regular.ttf",
+      "font_status": "included",
+      "size_max": 108,
+      "case": "normal",
+      "fill": "#FFFFFF",
+      "stroke": [
+        "#000000",
+        14
+      ],
+      "shadow": [
+        7,
+        7,
+        "#FF2D95"
+      ],
+      "animation": "minimal_fade",
+      "best_for": "calm, simple clips"
+    },
+    {
+      "id": "righteous_wobble",
+      "group": "extra",
+      "font": "Righteous",
+      "font_file": "assets/fonts/Righteous-Regular.ttf",
+      "font_status": "included",
+      "size_max": 100,
+      "case": "upper",
+      "fill": "#FFFFFF",
+      "key_color": "#00E676",
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "pop_wobble",
+      "best_for": "gaming, action"
+    },
+    {
+      "id": "font_mix_bounce_out",
+      "group": "extra",
+      "font": "mix",
+      "fonts": [
+        "Montserrat Black",
+        "Lobster",
+        "Anton"
+      ],
+      "font_status": "included",
+      "colors": [
+        "#FFFFFF",
+        "#FFE600",
+        "#00E5FF"
+      ],
+      "sizes_max": [
+        70,
+        130,
+        100
+      ],
+      "stroke": [
+        "#000000",
+        12
+      ],
+      "shadow": [
+        7,
+        7,
+        "#000000"
+      ],
+      "animation": "bounce_out",
+      "use_only_for": "punchline",
+      "best_for": "punchline, meme moments"
+    }
+  ]
+}

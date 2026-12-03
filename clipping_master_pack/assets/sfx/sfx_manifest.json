@@ -1,0 +1,117 @@
+{
+  "note": "Most files are original synthesized sounds generated for this project (free to use, no copyright issue). They are clean but basic. You may replace any of them with better royalty-free files of the SAME file name.",
+  "files": [
+    {
+      "type": "whoosh",
+      "file": "sfx/whoosh_1.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "whoosh",
+      "file": "sfx/whoosh_2.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "whoosh",
+      "file": "sfx/whoosh_3.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "hit",
+      "file": "sfx/hit_1.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "hit",
+      "file": "sfx/hit_2.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "hit",
+      "file": "sfx/hit_3.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "boom",
+      "file": "sfx/boom.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "bass_drop",
+      "file": "sfx/bass_drop.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "riser",
+      "file": "sfx/riser.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "pop",
+      "file": "sfx/pop_1.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "pop",
+      "file": "sfx/pop_2.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "pop",
+      "file": "sfx/pop_3.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "click",
+      "file": "sfx/click.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "ding",
+      "file": "sfx/ding.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "swipe",
+      "file": "sfx/swipe.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "record_scratch",
+      "file": "sfx/record_scratch.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "laugh_short",
+      "file": "sfx/laugh_short.wav",
+      "status": "ADDED_EXTERNAL",
+      "note": "Mixkit cartoon laugh, trimmed to first 1.0 s with 150 ms fade-out (44.1 kHz stereo). See LICENSES.md."
+    },
+    {
+      "type": "sad_trombone",
+      "file": "sfx/sad_trombone.wav",
+      "status": "GENERATED_SYNTH",
+      "note": "Crude synthesized version. Replace with a nicer royalty-free clip if you can."
+    },
+    {
+      "type": "crickets",
+      "file": "sfx/crickets.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "heartbeat",
+      "file": "sfx/heartbeat.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "ambient_hum",
+      "file": "sfx/ambient_hum.wav",
+      "status": "GENERATED_SYNTH"
+    },
+    {
+      "type": "air",
+      "file": "sfx/air.wav",
+      "status": "GENERATED_SYNTH"
+    }
+  ]
+}
