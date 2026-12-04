@@ -9,3 +9,4 @@ opencv-python-headless
 streamlink
 pytchat
 tzdata>=2024.1
+scipy

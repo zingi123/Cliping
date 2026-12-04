@@ -3,7 +3,10 @@ title AutoClipping Studio - Background Auto-Render Worker
 cd /d "%~dp0"
 if not exist "data" mkdir "data"
 
-if exist "venv\Scripts\pythonw.exe" (
+if exist ".venv\Scripts\pythonw.exe" (
+    start "AutoClippingBackground" /min ".venv\Scripts\pythonw.exe" app.py > "data\background_worker.log" 2>&1
+    echo [OK] AutoClipping Background Worker started silently via .venv\Scripts\pythonw.exe!
+) else if exist "venv\Scripts\pythonw.exe" (
     start "AutoClippingBackground" /min "venv\Scripts\pythonw.exe" app.py > "data\background_worker.log" 2>&1
     echo [OK] AutoClipping Background Worker started silently via venv\Scripts\pythonw.exe!
 ) else (

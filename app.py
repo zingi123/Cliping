@@ -4,7 +4,6 @@ import sys
 import time
 import os
 import ytdl      # first: keeps yt-dlp fresh before it is imported, and handles YouTube's bot check
-import report    # local error log + "Report a problem"
 import encoders  # picks NVENC / VideoToolbox / x264 by what works on this computer
 import languages
 import yt_dlp
@@ -59,7 +58,7 @@ def media(id:str):
  return FileResponse(p,media_type='video/mp4')
 @app.get('/assets/{name}')
 def assets(name:str):
- if name not in ('app.js','style.css','extras.js','transcripts.js','vision.js','report.js'):raise HTTPException(404)
+ if name not in ('app.js','style.css','extras.js','transcripts.js','vision.js'):raise HTTPException(404)
  return FileResponse(ROOT/name)
 @app.get('/text/{id}/{kind}')
 def text_file(id:str,kind:str):
@@ -531,27 +530,10 @@ def feedback_summary():
 @app.get('/make/{job}')
 def make_status(job:str):
  if job not in state:raise HTTPException(404,'Job unavailable after restart. Please retry.')
- return report.note_job_error(state[job])
+ return state[job]
 @app.get('/status/{id}')
-def status(id:str):return report.note_job_error(state.get(id,{'status':'error','error':'Server restarted. Paste the link again to retry.'}))
+def status(id:str):return state.get(id,{'status':'error','error':'Server restarted. Paste the link again to retry.'})
 
-# ---- Report a problem (all user-triggered; see report.py)
-@app.get('/report/info')
-def report_info(note:str=''):
- return {'diagnostics':report.diagnostics(note),'issue_url':report.issue_url(note),'can_send':bool(report.report_url())}
-@app.get('/report/download')
-def report_download(note:str=''):
- from fastapi.responses import PlainTextResponse
- return PlainTextResponse(report.diagnostics(note,errors=40),headers={'Content-Disposition':'attachment; filename="digirg-cloud-diagnostics.txt"'})
-@app.post('/report/send')
-def report_send(b:dict):
- if b.get('consent') is not True:raise HTTPException(400,'Tick the box to allow sending first.')
- ok,message=report.send(str(b.get('note') or '')[:600])
- return {'ok':ok,'message':message}
-@app.post('/report/log')
-def report_log(b:dict):
- """The page reports errors it caught itself (a request that failed)."""
- report.log_error(str(b.get('stage') or 'page')[:80],str(b.get('error') or '')[:700]);return {'ok':True}
 @app.get('/runtime')
 def runtime():
  return {'active':[{'id':job,'status':row.get('status'),'stage':row.get('stage') or row.get('message','')} for job,row in list(state.items()) if row.get('status') in ('running','queued','starting','recording')]}
@@ -636,6 +618,12 @@ def get_master_pack_preview(name: str):
 # AutoClipping Studio: persistent channel, style, discovery and scheduling workspace.
 import studio_api
 studio_api.attach_studio(app, DATA)
+
+@app.get('/favicon.ico')
+def favicon():
+    from fastapi.responses import Response
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">✦</text></svg>'
+    return Response(content=svg, media_type='image/svg+xml')
 
 @app.get('/studio')
 def studio_home():

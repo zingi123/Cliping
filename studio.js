@@ -73,7 +73,7 @@ function renderOverviewIdolWatchers(){
   const box=$('overview-idol-watchers');
   if(!box) return;
   if(!allIdolWatchers.length){
-    box.innerHTML='<div class="empty">No Idol Streamer channel link added yet. Click <b>"🎮 ＋ Add Idol Streamer"</b> to paste your Idol's YouTube link and auto-clip their Live Games &amp; recent gaming uploads.</div>';
+    box.innerHTML=`<div class="empty">No Idol Streamer channel link added yet. Click <b>"🎮 ＋ Add Idol Streamer"</b> to paste your Idol's YouTube link and auto-clip their Live Games &amp; recent gaming uploads.</div>`;
     return;
   }
   box.innerHTML=allIdolWatchers.map(w=>`

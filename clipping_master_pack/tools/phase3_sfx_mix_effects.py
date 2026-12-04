@@ -12,8 +12,45 @@ import shutil
 import subprocess
 from pathlib import Path
 import numpy as np
-from scipy.io import wavfile
-from scipy.signal import butter, sosfilt
+try:
+    from scipy.io import wavfile
+    from scipy.signal import butter, sosfilt
+    _HAS_SCIPY = True
+except ImportError:
+    import wave as _wave
+    _HAS_SCIPY = False
+
+    class _FallbackWavFile:
+        @staticmethod
+        def read(path):
+            with _wave.open(str(path), 'rb') as wf:
+                sr = wf.getframerate()
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+            dtype = np.int16 if sw == 2 else (np.uint8 if sw == 1 else np.int32)
+            arr = np.frombuffer(raw, dtype=dtype)
+            if nch > 1:
+                arr = arr.reshape(-1, nch)
+            return sr, arr
+
+        @staticmethod
+        def write(path, sr, data):
+            arr = np.asarray(data, dtype=np.int16)
+            nch = 1 if arr.ndim == 1 else arr.shape[1]
+            with _wave.open(str(path), 'wb') as wf:
+                wf.setnchannels(nch)
+                wf.setsampwidth(2)
+                wf.setframerate(int(sr))
+                wf.writeframes(arr.tobytes())
+
+    wavfile = _FallbackWavFile()
+
+    def butter(order, wn, btype='low', output='sos'):
+        return None
+
+    def sosfilt(sos, x):
+        return x
 
 
 def load_phase3_configs(pack_root: Path) -> dict:
