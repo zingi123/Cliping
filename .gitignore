@@ -75,3 +75,12 @@ __pycache__/
 __pycache__/
 *.py[cod]
 .env
+
+!Start-AutoClip-Background.bat
+!Stop-AutoClip-Background.bat
+
+!Start-AutoClip-Background.bat
+!Stop-AutoClip-Background.bat
+
+!Start-AutoClip-Background.bat
+!Stop-AutoClip-Background.bat

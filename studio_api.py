@@ -1,12 +1,37 @@
-"""Persistent local workspace APIs for AutoClipping Studio + USA Schedule Engine.
+"""Persistent local workspace APIs for AutoClipping Studio + USA Schedule Engine + Hands-Free Automation.
 External Google/YouTube credentials are optional and never faked.
 """
-import os, sqlite3, json, time, uuid, urllib.parse, urllib.request
+import os, sqlite3, json, time, uuid, threading, urllib.parse, urllib.request
 import datetime as dt
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException
 
+from automation_engine import (
+    AutomationRuleError,
+    assign_channel_to_pool,
+    connect_drive,
+    create_api_pool,
+    delete_api_pool,
+    ensure_channel_drive_tree,
+    get_channel_7day_overview,
+    get_channel_api_key,
+    get_drive_status,
+    list_api_pools,
+    publish_next_scheduled_slot,
+    resume_interrupted_jobs,
+    run_automation_migrations,
+    save_channel_oauth_token,
+    trigger_channel_play,
+    trigger_master_play,
+    ensure_idol_watcher_tables,
+    list_idol_watchers,
+    add_idol_watcher,
+    update_idol_watcher,
+    delete_idol_watcher,
+    poll_idol_watcher_once,
+    run_background_automation_tick,
+)
 from clipping_master_pack.tools.usa_schedule_engine import (
     DEFAULT_SLOT_TIMES,
     REVIEW_CHECK_KEYS,
@@ -42,28 +67,9 @@ def attach_studio(app, data_dir):
         CREATE TABLE IF NOT EXISTS used_sources(video_id TEXT PRIMARY KEY,channel_id TEXT,used_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,channel_id TEXT,day INTEGER DEFAULT 1,slot INTEGER DEFAULT 1,title TEXT DEFAULT '',description TEXT DEFAULT '',status TEXT DEFAULT 'planned',created REAL NOT NULL DEFAULT 0);
         """)
-        last_ver = 0
-        has_mig = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone()
-        if has_mig:
-            last_ver = c.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
-        run_usa_schedule_migrations(c, start_version=last_ver + 1)
-
-        existing_sched_cols = {r[1] for r in c.execute("PRAGMA table_info(schedule)").fetchall()}
-        extra_sched_cols = {
-            "day_label": "TEXT NOT NULL DEFAULT 'Day_01'",
-            "slot_label": "TEXT NOT NULL DEFAULT 'Day_01/First'",
-            "slot_date": "TEXT NOT NULL DEFAULT ''",
-            "clip_id": "TEXT NOT NULL DEFAULT ''",
-            "hashtags": "TEXT NOT NULL DEFAULT ''",
-            "srt_lang": "TEXT NOT NULL DEFAULT 'en'",
-            "srt_background_box": "INTEGER NOT NULL DEFAULT 0",
-            "publish_status": "TEXT NOT NULL DEFAULT 'blocked_needs_setup'",
-            "created_at": "TEXT NOT NULL DEFAULT ''",
-        }
-        for col, ddl in extra_sched_cols.items():
-            if col not in existing_sched_cols:
-                c.execute(f"ALTER TABLE schedule ADD COLUMN {col} {ddl}")
-        c.commit()
+        run_automation_migrations(c)
+        resume_interrupted_jobs(c, Path(data_dir))
+        ensure_idol_watcher_tables(c)
 
     def rows(q, args=()):
         with conn() as c:
@@ -74,10 +80,11 @@ def attach_studio(app, data_dir):
             r = c.execute(q, args).fetchone()
             return dict(r) if r else None
 
-    def yt_search(query, live=False, max_results=15):
-        key = os.getenv('YOUTUBE_API_KEY', '').strip()
+    def yt_search(query, live=False, max_results=15, channel_id=''):
+        with conn() as c:
+            key = get_channel_api_key(c, channel_id) if channel_id else os.getenv('YOUTUBE_API_KEY', '').strip()
         if not key:
-            raise HTTPException(424, 'Set YOUTUBE_API_KEY in your environment to enable real YouTube discovery.')
+            raise HTTPException(424, 'Set YOUTUBE_API_KEY or add an API Pool in Studio to enable YouTube discovery.')
         params = {'part': 'snippet', 'q': query, 'type': 'video', 'maxResults': max_results, 'key': key, 'order': 'viewCount'}
         if live:
             params['eventType'] = 'live'
@@ -94,14 +101,14 @@ def attach_studio(app, data_dir):
             vid = x.get('id', {}).get('videoId')
             if not vid:
                 continue
-            channel_id = sn.get('channelId', '')
-            if channel_id:
-                channel_ids.append(channel_id)
+            ch_id = sn.get('channelId', '')
+            if ch_id:
+                channel_ids.append(ch_id)
             out.append({
                 'video_id': vid,
                 'title': sn.get('title', ''),
                 'creator': sn.get('channelTitle', ''),
-                'channel_id': channel_id,
+                'channel_id': ch_id,
                 'published': sn.get('publishedAt', ''),
                 'thumbnail': (sn.get('thumbnails', {}).get('high') or sn.get('thumbnails', {}).get('medium') or {}).get('url', ''),
                 'url': 'https://www.youtube.com/watch?v=' + vid,
@@ -123,19 +130,25 @@ def attach_studio(app, data_dir):
 
     @app.get('/studio-api/config')
     def studio_config():
-        has_yt_key = bool(os.getenv('YOUTUBE_API_KEY', '').strip())
-        has_oauth = bool(os.getenv('GOOGLE_CLIENT_ID', '').strip() and os.getenv('GOOGLE_CLIENT_SECRET', '').strip())
+        with conn() as c:
+            pools = list_api_pools(c)
+            drive_st = get_drive_status(c, Path(data_dir))
+        has_yt_key = bool(os.getenv('YOUTUBE_API_KEY', '').strip()) or len(pools) > 0
+        has_oauth = bool(os.getenv('GOOGLE_CLIENT_ID', '').strip() and os.getenv('GOOGLE_CLIENT_SECRET', '').strip()) or any(p['has_client_secret'] for p in pools)
         return {
             'youtube_search': has_yt_key,
-            'google_drive': has_oauth,
+            'google_drive': drive_st['connected'],
+            'drive_status': drive_st,
             'youtube_oauth': has_oauth,
+            'api_pools_count': len(pools),
+            'max_channels_per_api': 3,
             'engine': 'existing',
             'review_check_keys': REVIEW_CHECK_KEYS,
             'needs_setup': {
                 'youtube_api_key_configured': has_yt_key,
                 'oauth_client_configured': has_oauth,
-                'publish_enabled': False,
-                'publish_button_label': 'Needs setup',
+                'publish_enabled': drive_st['connected'],
+                'publish_button_label': 'Ready' if drive_st['connected'] else 'Needs setup',
                 'scopes': [
                     'https://www.googleapis.com/auth/drive.file',
                     'https://www.googleapis.com/auth/youtube.upload',
@@ -146,14 +159,29 @@ def attach_studio(app, data_dir):
     @app.get('/studio-api/channels')
     def channel_list():
         out = rows('SELECT * FROM channels ORDER BY created DESC')
-        for x in out:
-            x['keywords'] = json.loads(x['keywords'])
-            x['styles_count'] = one('SELECT COUNT(*) n FROM styles WHERE channel_id=?', (x['id'],))['n']
-            x['used_count'] = one('SELECT COUNT(*) n FROM used_sources WHERE channel_id=?', (x['id'],))['n']
-            prefs = one('SELECT timezone, volume_unlocked, slots_per_day, slot_times_json FROM channel_preferences WHERE channel_id=?', (x['id'],))
-            x['timezone'] = prefs['timezone'] if prefs else 'America/New_York'
-            x['volume_unlocked'] = bool(prefs['volume_unlocked']) if prefs else False
-            x['stagger_offset_min'] = int(x.get('stagger_offset_min') or 0)
+        with conn() as c:
+            for x in out:
+                x['keywords'] = json.loads(x['keywords'])
+                x['styles_count'] = one('SELECT COUNT(*) n FROM styles WHERE channel_id=?', (x['id'],))['n']
+                x['used_count'] = one('SELECT COUNT(*) n FROM used_sources WHERE channel_id=?', (x['id'],))['n']
+                prefs = one('SELECT timezone, volume_unlocked, slots_per_day, slot_times_json FROM channel_preferences WHERE channel_id=?', (x['id'],))
+                x['timezone'] = prefs['timezone'] if prefs else 'America/New_York'
+                x['volume_unlocked'] = bool(prefs['volume_unlocked']) if prefs else False
+                x['stagger_offset_min'] = int(x.get('stagger_offset_min') or 0)
+                bind = one(
+                    """
+                    SELECT b.pool_id, b.oauth_connected, p.name AS pool_name
+                    FROM channel_api_bindings b
+                    LEFT JOIN api_pools p ON p.id = b.pool_id
+                    WHERE b.channel_id=?
+                    """,
+                    (x['id'],),
+                )
+                x['api_pool'] = bind
+                x['drive_days'] = get_channel_7day_overview(c, x['id'])
+                watchers = list_idol_watchers(c, channel_id=x['id'])
+                x['idol_watchers'] = watchers
+                x['idol_watchers_count'] = len(watchers)
         return {'channels': out}
 
     @app.post('/studio-api/channels')
@@ -173,6 +201,7 @@ def attach_studio(app, data_dir):
             raise HTTPException(400, f"Unknown IANA timezone '{tz_name}': {exc}")
         cid = uuid.uuid4().hex[:16]
         name = (str(b.get('name') or '').strip() or url.rstrip('/').split('/')[-1])
+        requested_pool_id = (str(b.get('pool_id') or '').strip() or None)
         with conn() as c:
             offset, warning = compute_next_channel_offset(c)
             c.execute(
@@ -183,8 +212,38 @@ def attach_studio(app, data_dir):
                 'INSERT OR REPLACE INTO channel_preferences(channel_id,timezone,volume_unlocked,slots_per_day,slot_times_json) VALUES(?,?,?,?,?)',
                 (cid, tz_name, 1 if b.get('volume_unlocked') else 0, 3, json.dumps(DEFAULT_SLOT_TIMES)),
             )
+            try:
+                assigned_pool = assign_channel_to_pool(c, cid, pool_id=requested_pool_id)
+            except AutomationRuleError as exc:
+                c.rollback()
+                raise HTTPException(400, str(exc))
+            drive_tree = ensure_channel_drive_tree(c, Path(data_dir), cid)
+            created_watcher = None
+            idol_url = str(b.get('idol_url') or '').strip()
+            if idol_url:
+                try:
+                    created_watcher = add_idol_watcher(
+                        c,
+                        channel_id=cid,
+                        idol_url=idol_url,
+                        watch_mode=str(b.get('idol_watch_mode') or 'live_game_and_recent_uploads'),
+                        recency_days=int(b.get('idol_recency_days') or 7),
+                        idol_name=str(b.get('idol_name') or ''),
+                    )
+                except AutomationRuleError as exc:
+                    c.rollback()
+                    raise HTTPException(400, str(exc))
             c.commit()
-        return {'id': cid, 'ok': True, 'stagger_offset_min': offset, 'timezone': tz_name, 'warning': warning}
+        return {
+            'id': cid,
+            'ok': True,
+            'stagger_offset_min': offset,
+            'timezone': tz_name,
+            'warning': warning,
+            'assigned_pool': assigned_pool,
+            'drive_tree': drive_tree,
+            'idol_watcher': created_watcher,
+        }
 
     @app.put('/studio-api/channels/{cid}')
     def channel_update(cid: str, b: dict):
@@ -212,6 +271,11 @@ def attach_studio(app, data_dir):
                     set_channel_offset(c, cid, int(b['stagger_offset_min']))
                 except ScheduleRuleError as exc:
                     raise HTTPException(400, str(exc))
+            if 'pool_id' in b and b['pool_id']:
+                try:
+                    assign_channel_to_pool(c, cid, pool_id=str(b['pool_id']))
+                except AutomationRuleError as exc:
+                    raise HTTPException(400, str(exc))
             c.commit()
         return {'ok': True}
 
@@ -223,6 +287,11 @@ def attach_studio(app, data_dir):
             c.execute('DELETE FROM discovery WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM used_sources WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM channel_preferences WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM channel_api_bindings WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM channel_drive_state WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM drive_day_slots WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM processed_links WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM idol_watchers WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM channels WHERE id=?', (cid,))
             c.commit()
         return {'ok': True}
@@ -232,10 +301,11 @@ def attach_studio(app, data_dir):
         ch = one('SELECT * FROM channels WHERE id=?', (cid,))
         if not ch:
             raise HTTPException(404, 'Channel not found')
-        key = os.getenv('YOUTUBE_API_KEY', '').strip()
+        with conn() as c:
+            key = get_channel_api_key(c, cid)
         base = {
             'connected': False,
-            'message': 'Configure YOUTUBE_API_KEY for public channel statistics. OAuth is required for private Analytics time-series.',
+            'message': 'Configure YOUTUBE_API_KEY or add an API Pool for public channel statistics.',
             'views': None,
             'subscribers': None,
             'videos': None,
@@ -283,7 +353,7 @@ def attach_studio(app, data_dir):
             videos.sort(key=lambda x: x['views'], reverse=True)
             return {
                 'connected': True,
-                'message': 'Public YouTube channel statistics loaded. For subscriber growth and historical analytics, connect YouTube OAuth.',
+                'message': 'Public YouTube channel statistics loaded.',
                 'views': int(st.get('viewCount', 0)),
                 'subscribers': None if st.get('hiddenSubscriberCount') else int(st.get('subscriberCount', 0)),
                 'videos': int(st.get('videoCount', 0)),
@@ -293,6 +363,113 @@ def attach_studio(app, data_dir):
             }
         except Exception as e:
             return {**base, 'message': 'Could not load YouTube statistics: ' + str(e)[:160]}
+
+    # ---- Unlimited API Pool Manager (1 API = Max 3 Channels Lock) ----
+    @app.get('/studio-api/api-pools')
+    def api_get_pools():
+        with conn() as c:
+            return {'pools': list_api_pools(c), 'max_channels_per_api': 3}
+
+    @app.post('/studio-api/api-pools')
+    def api_post_pool(b: dict):
+        try:
+            with conn() as c:
+                return create_api_pool(
+                    c,
+                    name=str(b.get('name', '')),
+                    youtube_api_key=str(b.get('youtube_api_key', '')),
+                    client_secret_json=str(b.get('client_secret_json', '')),
+                    max_channels=int(b.get('max_channels', 3)),
+                    auto_assign_unassigned=bool(b.get('auto_assign_unassigned', True)),
+                )
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.delete('/studio-api/api-pools/{pool_id}')
+    def api_del_pool(pool_id: str):
+        try:
+            with conn() as c:
+                return delete_api_pool(c, pool_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post('/studio-api/channels/{cid}/oauth-token')
+    def api_save_channel_oauth(cid: str, b: dict):
+        try:
+            with conn() as c:
+                return save_channel_oauth_token(c, Path(data_dir), cid, b.get('token') or b)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    # ---- Google Drive Sync & 7-Day Folder Tree ----
+    @app.get('/studio-api/drive/status')
+    def api_drive_status():
+        with conn() as c:
+            return get_drive_status(c, Path(data_dir))
+
+    @app.post('/studio-api/drive/connect')
+    def api_drive_connect(b: dict):
+        with conn() as c:
+            return connect_drive(
+                c,
+                Path(data_dir),
+                account_email=str(b.get('account_email', '')),
+                root_folder_name=str(b.get('root_folder_name', 'AutoClipping_Channels')),
+                connected=bool(b.get('connected', True)),
+            )
+
+    @app.get('/studio-api/channels/{cid}/drive-days')
+    def api_channel_drive_days(cid: str):
+        try:
+            with conn() as c:
+                ensure_channel_drive_tree(c, Path(data_dir), cid)
+                return get_channel_7day_overview(c, cid)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    # ---- Per-Channel Play & Master Play Hands-Free Triggers ----
+    @app.post('/studio-api/channels/{cid}/play')
+    def api_channel_play(cid: str, b: dict):
+        try:
+            with conn() as c:
+                return trigger_channel_play(
+                    c,
+                    Path(data_dir),
+                    cid,
+                    link_count=int(b.get('link_count', 1)),
+                    manual_links=b.get('manual_links'),
+                )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/master-play')
+    def api_master_play(b: dict):
+        try:
+            with conn() as c:
+                return trigger_master_play(
+                    c,
+                    Path(data_dir),
+                    link_count=int(b.get('link_count', 1)),
+                    channel_ids=b.get('channel_ids'),
+                    run_all=bool(b.get('run_all', False)),
+                    manual_links_by_channel=b.get('manual_links_by_channel'),
+                )
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/channels/{cid}/publish-next')
+    def api_channel_publish_next(cid: str):
+        try:
+            with conn() as c:
+                return publish_next_scheduled_slot(c, cid)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
 
     @app.get('/studio-api/styles')
     def style_list():
@@ -325,24 +502,27 @@ def attach_studio(app, data_dir):
         if not topic:
             raise HTTPException(400, 'This channel has no keywords')
         cutoff = time.time() - 7 * 86400
-        used = {x['video_id'] for x in rows('SELECT video_id FROM used_sources WHERE channel_id=? AND used_at>?', (cid, cutoff))}
-        live = yt_search(topic, True, 15)
+        used = {x['video_id'] for x in rows('SELECT video_id FROM used_sources WHERE channel_id=?', (cid,))}
+        used.update(x['video_id'] for x in rows('SELECT video_id FROM processed_links WHERE channel_id=?', (cid,)))
+        live = yt_search(topic, True, 15, channel_id=cid)
         live = [x for x in live if x['video_id'] not in used]
         kind = 'live'
         results = live
         if not results:
-            results = yt_search(topic, False, 50)
-            results = [x for x in results if x['video_id'] not in used and x.get('published', '') and dt.datetime.fromisoformat(x['published'].replace('Z', '+00:00')).timestamp() <= cutoff]
+            all_vids = yt_search(topic, False, 50, channel_id=cid)
+            recent_vids = [
+                x for x in all_vids
+                if x['video_id'] not in used and x.get('published', '') and dt.datetime.fromisoformat(x['published'].replace('Z', '+00:00')).timestamp() >= cutoff
+            ]
+            results = recent_vids or [x for x in all_vids if x['video_id'] not in used]
             kind = 'video'
         if not results:
             return {'topic': topic, 'kind': kind, 'results': [], 'message': 'No eligible sources found. Try another keyword or check your API quota.'}
-        import random
-        random.shuffle(results)
         results = results[:12]
         for x in results:
             with conn() as c:
                 c.execute('INSERT INTO discovery VALUES(?,?,?,?,?,?,?,?,?)', (uuid.uuid4().hex[:16], cid, topic, x['creator'], x['video_id'], x['title'], x['url'], x['kind'], time.time()))
-        return {'topic': topic, 'kind': kind, 'results': results, 'message': 'Live results are prioritized. Previously selected source IDs from the last seven days are excluded.'}
+        return {'topic': topic, 'kind': kind, 'results': results, 'message': 'Famous creators & live streams within the last 7 days are prioritized first.'}
 
     @app.post('/studio-api/sources/{video_id}/select')
     def source_select(video_id: str, b: dict):
@@ -447,3 +627,106 @@ def attach_studio(app, data_dir):
             raise HTTPException(status_code=404, detail=str(exc))
         except ScheduleRuleError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    # ---- Background Daemon Worker (Continues rendering when browser/VS Code closes) ----
+    _stop_event = threading.Event()
+
+    def _background_worker_loop():
+        while not _stop_event.is_set():
+            try:
+                with conn() as c:
+                    run_background_automation_tick(c, Path(data_dir))
+            except Exception:
+                pass
+            _stop_event.wait(300)
+
+    if os.environ.get('AUTOCLIP_DISABLE_BG_THREAD') != '1':
+        _t = threading.Thread(target=_background_worker_loop, name='autoclip-idol-worker', daemon=True)
+        _t.start()
+
+    @app.get('/studio-api/worker/status')
+    def api_worker_status():
+        with conn() as c:
+            ensure_idol_watcher_tables(c)
+            hb = dict(c.execute('SELECT * FROM worker_heartbeat WHERE id=1').fetchone())
+            watchers = list_idol_watchers(c)
+        return {
+            'running': True,
+            'poll_interval_sec': hb.get('poll_interval_sec', 300),
+            'last_beat_at': hb.get('last_beat_at', 0),
+            'last_summary': hb.get('last_summary', 'Active'),
+            'active_watchers': sum(1 for w in watchers if w.get('enabled')),
+            'total_watchers': len(watchers),
+        }
+
+    @app.post('/studio-api/worker/tick')
+    def api_worker_tick():
+        with conn() as c:
+            return run_background_automation_tick(c, Path(data_dir))
+
+    @app.get('/studio-api/idol-watchers')
+    def api_get_all_idol_watchers():
+        with conn() as c:
+            watchers = list_idol_watchers(c)
+            ch_map = {r['id']: r['name'] for r in c.execute('SELECT id, name FROM channels').fetchall()}
+            for w in watchers:
+                w['channel_name'] = ch_map.get(w['channel_id'], w['channel_id'])
+            return {'watchers': watchers}
+
+    @app.get('/studio-api/channels/{cid}/idol-watchers')
+    def api_get_idol_watchers(cid: str):
+        with conn() as c:
+            return {'watchers': list_idol_watchers(c, channel_id=cid)}
+
+    @app.post('/studio-api/channels/{cid}/idol-watchers')
+    def api_add_idol_watcher(cid: str, b: dict):
+        try:
+            with conn() as c:
+                w = add_idol_watcher(
+                    c,
+                    channel_id=cid,
+                    idol_url=str(b.get('idol_url', '')),
+                    watch_mode=str(b.get('watch_mode', 'live_game_and_recent_uploads')),
+                    recency_days=int(b.get('recency_days', 7)),
+                    idol_name=str(b.get('idol_name', '')),
+                )
+                return {'ok': True, 'watcher': w}
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.put('/studio-api/idol-watchers/{wid}')
+    def api_update_idol_watcher(wid: str, b: dict):
+        try:
+            with conn() as c:
+                w = update_idol_watcher(
+                    c,
+                    watcher_id=wid,
+                    enabled=b.get('enabled'),
+                    watch_mode=b.get('watch_mode'),
+                )
+                return {'ok': True, 'watcher': w}
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.delete('/studio-api/idol-watchers/{wid}')
+    def api_delete_idol_watcher(wid: str):
+        with conn() as c:
+            return delete_idol_watcher(c, wid)
+
+    @app.post('/studio-api/idol-watchers/{wid}/poll-now')
+    def api_poll_idol_watcher_now(wid: str, b: dict | None = None):
+        payload = b or {}
+        try:
+            with conn() as c:
+                return poll_idol_watcher_once(
+                    c,
+                    Path(data_dir),
+                    watcher_id=wid,
+                    max_new_links=int(payload.get('max_new_links', 1)),
+                )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
