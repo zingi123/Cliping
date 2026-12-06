@@ -239,9 +239,14 @@ async function runOverviewTrackedPipeline(){
   startLiveTrackerPolling();
   try{
     const res=await api(`/channels/${targetCh.id}/play`,{method:'POST',body:JSON.stringify({link_count:1})});
+    if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
     await syncLivePipelineStatus();
-    await loadAll();
-    toast(`Completed! ${res.total_videos_created} videos stored in Drive.`);
+    if(res.async){
+      toast(`Started clipping ${targetCh.name} in background — watching live progress...`);
+    }else{
+      await loadAll();
+      toast(`Completed! ${res.total_videos_created || 0} videos stored in Drive.`);
+    }
   }catch(err){
     stopLiveTrackerPolling();
     await syncLivePipelineStatus();
@@ -468,9 +473,14 @@ function openChannelPlayModal(ch){
       renderLiveTracker({active:true,progress_percent:5,current_point:1,point_label:'Point 01 · Watch Idol / Discover Source',elapsed_seconds:0,stage:'discovering',channel_name:ch.name,status_message:`Point 01: Starting ${count} link(s) for ${ch.name}...`,stage_timings:{}});
       startLiveTrackerPolling();
       const res=await api(`/channels/${ch.id}/play`,{method:'POST',body:JSON.stringify({link_count:count})});
+      if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
       await syncLivePipelineStatus();
-      await loadAll();
-      toast(`Success! ${res.total_videos_created} real videos uploaded to Google Drive.`);
+      if(res.async){
+        toast(`Started clipping ${ch.name} (${count} link(s)) — watch live loading % in the Processing Table!`);
+      }else{
+        await loadAll();
+        toast(`Success! ${res.total_videos_created || 0} real videos uploaded to Google Drive.`);
+      }
     }catch(err){toast(err.message)}
   };
 }
@@ -507,8 +517,15 @@ function openMasterPlayModal(){
     toast('Master Play running across channels...');
     try{
       const res=await api('/master-play',{method:'POST',body:JSON.stringify({link_count:count,run_all:runAll,channel_ids:selected})});
-      await loadAll();
-      toast(`Master Play done: ${res.total_videos_created} videos uploaded to Google Drive!`);
+      if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
+      startLiveTrackerPolling();
+      await syncLivePipelineStatus();
+      if(res.async){
+        toast(`Master Play started for ${res.queued_channels || selected.length} channel(s) — watch live loading in Processing Table!`);
+      }else{
+        await loadAll();
+        toast(`Master Play done: ${res.total_videos_created || 0} videos uploaded to Google Drive!`);
+      }
     }catch(err){toast(err.message)}
   };
 }
@@ -1145,25 +1162,28 @@ function renderProcessingRowsTable(rows){
   tbody.innerHTML = list.map(r => {
     const cid = String(r.channel_id || '');
     const checked = selectedProcChannelIds.has(cid) ? 'checked' : '';
-    const rowCls = selectedProcChannelIds.has(cid) ? 'is-selected' : '';
+    const rowClasses = [selectedProcChannelIds.has(cid) ? 'is-selected' : '', r.active ? 'is-loading' : ''].filter(Boolean).join(' ');
     const pct = Math.max(0, Math.min(100, Number(r.progress_percent || 0)));
     const ptLabel = esc(r.point_label || 'Point 00 · Ready');
+    const secStr = Number(r.elapsed_seconds || 0).toFixed(1) + 's';
     const stgBadge = r.paused
-      ? '<span class="tag" style="background:rgba(245,158,11,.15);color:#fbbf24;border-color:#f59e0b55">Paused</span>'
+      ? '<span class="tag" style="background:rgba(245,158,11,.15);color:#fbbf24;border-color:#f59e0b55">⏸ Paused</span>'
       : (r.active
-          ? '<span class="tag" style="background:rgba(34,211,238,.15);color:#55d8ed;border-color:#22d3ee55">Running</span>'
+          ? `<span class="tag" style="display:inline-flex;align-items:center;gap:5px;background:rgba(34,211,238,.16);color:#55d8ed;border-color:#22d3ee66"><i class="proc-spinner"></i> Loading ${pct}% · ${secStr}</span>`
           : (r.stage === 'completed'
-              ? '<span class="tag" style="background:rgba(86,214,160,.15);color:#56d6a0;border-color:#56d6a055">Done</span>'
-              : '<span class="tag muted">Idle</span>'));
-    return `<tr class="${rowCls}" data-proc-cid="${esc(cid)}">
+              ? '<span class="tag" style="background:rgba(86,214,160,.15);color:#56d6a0;border-color:#56d6a055">✓ Stored</span>'
+              : (r.stage === 'failed'
+                  ? '<span class="tag" style="background:rgba(239,68,68,.15);color:#f87171;border-color:#ef444455">⚠ Failed</span>'
+                  : '<span class="tag muted">Stored · Ready</span>')));
+    return `<tr class="${rowClasses}" data-proc-cid="${esc(cid)}">
       <td style="text-align:center"><input type="checkbox" class="proc-row-check" data-cid="${esc(cid)}" ${checked}></td>
       <td><b>${Number(r.no || 0)}</b></td>
-      <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>${esc(r.channel_name || cid)}</b>${stgBadge}</div><small class="muted-text" style="display:block;font-size:11px">${esc(r.status_message || '')}</small></td>
+      <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${r.active ? '<i class="proc-spinner"></i>' : ''}<b>${esc(r.channel_name || cid)}</b>${stgBadge}</div><small class="muted-text" style="display:block;font-size:11px">${esc(r.status_message || 'Stored in processing list')}</small></td>
       <td><span class="tracker-point-badge" style="font-size:11px;padding:3px 8px">${ptLabel}</span></td>
       <td>
         <div class="proc-pct-cell">
           <div class="proc-mini-bar"><div class="proc-mini-fill" style="width:${pct}%"></div></div>
-          <b style="min-width:36px;text-align:right;color:#55d8ed">${pct}%</b>
+          <b style="min-width:42px;text-align:right;color:#55d8ed">${r.active ? '⟳ ' : ''}${pct}%</b>
         </div>
       </td>
       <td style="text-align:right">
@@ -1233,7 +1253,7 @@ async function resumeChannelsList(cids, btn){
     if(res.errors && res.errors.length){
       toast('Resume error: ' + res.errors[0].error, true);
     }else{
-      toast(`Resumed & processed ${res.resumed_count || 0} channel(s)!`);
+      toast(`Resumed ${res.resumed_count || 0} channel(s) — loading in Processing Table!`);
     }
   }catch(e){
     toast('Resume failed: ' + (e.message || e), true);

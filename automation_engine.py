@@ -1645,6 +1645,7 @@ def trigger_channel_play(
     link_count: int = 1,
     manual_links: list[str] | None = None,
     search_fn=None,
+    existing_job_id: str | None = None,
 ) -> dict:
     require_drive_connected(conn, data_dir)
     require_verified_pipeline(conn, data_dir, channel_id)
@@ -1653,26 +1654,38 @@ def trigger_channel_play(
     if not ch:
         raise KeyError(f"Channel '{channel_id}' not found.")
 
-    job_id = "job_" + uuid.uuid4().hex[:12]
     t_start = time.time()
     timings: dict[str, float] = {"01": 0.0, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
     step_t0 = t_start
     active_pt = 1
 
-    conn.execute(
-        """
-        INSERT INTO pipeline_jobs(
-            id, channel_id, requested_links, completed_links, stage, status_message, state_json,
-            progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
+    if existing_job_id:
+        job_id = existing_job_id
+        conn.execute(
+            """
+            UPDATE pipeline_jobs
+            SET stage='discovering', status_message=?, progress_percent=8, current_point=1,
+                started_at=?, stage_timings_json=?, updated_at=?
+            WHERE id=?
+            """,
+            (f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", t_start, json.dumps(timings), t_start, job_id),
         )
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            job_id, channel_id, n_links, 0, "discovering",
-            f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", "{}",
-            8, 1, t_start, json.dumps(timings), t_start, t_start,
-        ),
-    )
+    else:
+        job_id = "job_" + uuid.uuid4().hex[:12]
+        conn.execute(
+            """
+            INSERT INTO pipeline_jobs(
+                id, channel_id, requested_links, completed_links, stage, status_message, state_json,
+                progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                job_id, channel_id, n_links, 0, "discovering",
+                f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", "{}",
+                8, 1, t_start, json.dumps(timings), t_start, t_start,
+            ),
+        )
     conn.commit()
 
     def _on_progress(pt: int, sub_pct: int, stg: str, msg: str, link_idx: int = 1) -> None:
@@ -1779,6 +1792,231 @@ def trigger_channel_play(
         )
         conn.commit()
         raise
+
+
+
+
+def _enqueue_channel_job_row(conn: sqlite3.Connection, channel_id: str, n_links: int, label_prefix: str = "Loading") -> str:
+    ch = conn.execute("SELECT id, name FROM channels WHERE id=?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    job_id = "job_" + uuid.uuid4().hex[:12]
+    now_t = time.time()
+    timings = {"01": 0.0, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
+    conn.execute(
+        """
+        INSERT INTO pipeline_jobs(
+            id, channel_id, requested_links, completed_links, stage, status_message, state_json,
+            progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
+        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            job_id,
+            channel_id,
+            n_links,
+            0,
+            "queued",
+            f"{label_prefix}: Preparing {n_links} link(s) for {ch['name']}...",
+            "{}",
+            4,
+            1,
+            now_t,
+            json.dumps(timings),
+            now_t,
+            now_t,
+        ),
+    )
+    conn.commit()
+    return job_id
+
+
+def start_channel_play_async(
+    conn_factory,
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    channel_id: str,
+    link_count: int = 1,
+    manual_links: list[str] | None = None,
+) -> dict:
+    """Validates rules synchronously, creates a live `queued` row immediately so the Processing Table
+    shows an active loading spinner right away, and executes the heavy download/render/upload in a background thread.
+    """
+    require_drive_connected(conn, data_dir)
+    require_verified_pipeline(conn, data_dir, channel_id)
+    n_links = max(1, min(21, int(link_count)))
+    ch = conn.execute("SELECT id, name FROM channels WHERE id=?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+
+    job_id = _enqueue_channel_job_row(conn, channel_id, n_links, label_prefix="Loading")
+
+    def _bg_worker():
+        try:
+            with conn_factory() as bg_c:
+                trigger_channel_play(
+                    bg_c,
+                    data_dir,
+                    channel_id=channel_id,
+                    link_count=n_links,
+                    manual_links=manual_links,
+                    existing_job_id=job_id,
+                )
+        except Exception as exc:
+            try:
+                with conn_factory() as bg_c:
+                    bg_c.execute(
+                        "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
+                        (str(exc), time.time(), job_id),
+                    )
+                    bg_c.commit()
+            except Exception:
+                pass
+
+    threading.Thread(target=_bg_worker, name=f"autoclip-{channel_id[:6]}", daemon=True).start()
+    return {
+        "ok": True,
+        "started": True,
+        "async": True,
+        "job_id": job_id,
+        "channel_id": channel_id,
+        "channel_name": ch["name"],
+        "requested_links": n_links,
+        "rows": list_channel_processing_rows(conn),
+    }
+
+
+def start_master_play_async(
+    conn_factory,
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    link_count: int = 1,
+    channel_ids: list[str] | None = None,
+    run_all: bool = False,
+    manual_links_by_channel: dict[str, list[str]] | None = None,
+) -> dict:
+    require_drive_connected(conn, data_dir)
+    all_channels = [dict(r) for r in conn.execute("SELECT id, name FROM channels ORDER BY created ASC").fetchall()]
+    if not all_channels:
+        raise AutomationRuleError("Create at least one YouTube channel before running Master Play.")
+
+    if run_all or not channel_ids:
+        target_ids = [c["id"] for c in all_channels]
+    else:
+        valid_set = {c["id"] for c in all_channels}
+        target_ids = [cid for cid in channel_ids if cid in valid_set]
+        if not target_ids:
+            raise AutomationRuleError("Select at least one valid channel for Master Play.")
+
+    n_links = max(1, min(21, int(link_count)))
+    queued_jobs: list[tuple[str, str]] = []
+    errors: list[dict] = []
+    for cid in target_ids:
+        try:
+            require_verified_pipeline(conn, data_dir, cid)
+            jid = _enqueue_channel_job_row(conn, cid, n_links, label_prefix="Loading")
+            queued_jobs.append((cid, jid))
+        except Exception as exc:
+            errors.append({"channel_id": cid, "error": str(exc)})
+
+    if not queued_jobs and errors:
+        raise AutomationRuleError(errors[0]["error"])
+
+    def _bg_master():
+        for cid, jid in queued_jobs:
+            m_links = (manual_links_by_channel or {}).get(cid)
+            try:
+                with conn_factory() as bg_c:
+                    trigger_channel_play(
+                        bg_c,
+                        data_dir,
+                        channel_id=cid,
+                        link_count=n_links,
+                        manual_links=m_links,
+                        existing_job_id=jid,
+                    )
+            except Exception as exc:
+                try:
+                    with conn_factory() as bg_c:
+                        bg_c.execute(
+                            "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
+                            (str(exc), time.time(), jid),
+                        )
+                        bg_c.commit()
+                except Exception:
+                    pass
+
+    threading.Thread(target=_bg_master, name="autoclip-master", daemon=True).start()
+    return {
+        "ok": True,
+        "started": True,
+        "async": True,
+        "queued_channels": len(queued_jobs),
+        "errors": errors,
+        "rows": list_channel_processing_rows(conn),
+    }
+
+
+def start_resume_selected_async(
+    conn_factory,
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    channel_ids: list[str],
+    link_count: int = 1,
+) -> dict:
+    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
+    if not ids:
+        raise AutomationRuleError("Select at least one channel row in the list first.")
+    require_drive_connected(conn, data_dir)
+    n_links = max(1, min(21, int(link_count)))
+    queued_jobs: list[tuple[str, str]] = []
+    errors: list[dict] = []
+    for cid in ids:
+        try:
+            require_verified_pipeline(conn, data_dir, cid)
+            conn.execute(
+                "UPDATE pipeline_jobs SET stage='resumed_replaced', updated_at=? WHERE channel_id=? AND stage IN ('paused', 'interrupted_recoverable')",
+                (time.time(), cid),
+            )
+            jid = _enqueue_channel_job_row(conn, cid, n_links, label_prefix="Resuming")
+            queued_jobs.append((cid, jid))
+        except Exception as exc:
+            errors.append({"channel_id": cid, "error": str(exc)})
+
+    if not queued_jobs and errors:
+        raise AutomationRuleError(errors[0]["error"])
+
+    def _bg_resume():
+        for cid, jid in queued_jobs:
+            try:
+                with conn_factory() as bg_c:
+                    trigger_channel_play(
+                        bg_c,
+                        data_dir,
+                        channel_id=cid,
+                        link_count=n_links,
+                        existing_job_id=jid,
+                    )
+            except Exception as exc:
+                try:
+                    with conn_factory() as bg_c:
+                        bg_c.execute(
+                            "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
+                            (str(exc), time.time(), jid),
+                        )
+                        bg_c.commit()
+                except Exception:
+                    pass
+
+    threading.Thread(target=_bg_resume, name="autoclip-resume", daemon=True).start()
+    return {
+        "ok": True,
+        "started": True,
+        "async": True,
+        "resumed_count": len(queued_jobs),
+        "errors": errors,
+        "rows": list_channel_processing_rows(conn),
+    }
 
 
 def trigger_master_play(

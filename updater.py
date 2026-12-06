@@ -61,7 +61,7 @@ def get_local_version_info(app_root: Path) -> dict:
         "channel": "stable",
         "changelog": "",
         "update_manifest_url": "",
-        "github_repo": "",
+        "github_repo": "zingi123/Cliping",
     }
     if vf.exists():
         try:

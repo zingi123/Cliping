@@ -43,6 +43,9 @@ from automation_engine import (
     save_channel_oauth_token,
     trigger_channel_play,
     trigger_master_play,
+    start_channel_play_async,
+    start_master_play_async,
+    start_resume_selected_async,
     ensure_idol_watcher_tables,
     list_idol_watchers,
     add_idol_watcher,
@@ -557,7 +560,8 @@ def attach_studio(app, data_dir):
     def api_channel_play(cid: str, b: dict):
         try:
             with conn() as c:
-                return trigger_channel_play(
+                return start_channel_play_async(
+                    conn,
                     c,
                     Path(data_dir),
                     cid,
@@ -573,7 +577,8 @@ def attach_studio(app, data_dir):
     def api_master_play(b: dict):
         try:
             with conn() as c:
-                return trigger_master_play(
+                return start_master_play_async(
+                    conn,
                     c,
                     Path(data_dir),
                     link_count=int(b.get('link_count', 1)),
@@ -1118,7 +1123,8 @@ def attach_studio(app, data_dir):
     def api_pipeline_resume_selected(b: dict):
         try:
             with conn() as c:
-                return resume_selected_channels(
+                return start_resume_selected_async(
+                    conn,
                     c,
                     Path(data_dir),
                     list(b.get('channel_ids') or []),
