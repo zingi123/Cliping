@@ -85,5 +85,11 @@
     "wide_16_9": [
       "game_big"
     ]
+  },
+  "full_screen": {
+    "label": "Full Screen",
+    "description": "Full-frame gameplay/content layout when no streamer facecam is detected",
+    "requires_facecam": false,
+    "mode": "fullscreen"
   }
 }

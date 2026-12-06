@@ -1,15 +1,3 @@
-from fastapi import UploadFile, File
-from fastapi.responses import Response
-from updater import (
-    get_local_version_info,
-    save_update_config,
-    check_for_updates,
-    download_and_apply_update,
-    apply_update_from_zip_bytes,
-    build_shareable_package,
-    schedule_process_restart,
-)
-
 """Persistent local workspace APIs for AutoClipping Studio + USA Schedule Engine + Hands-Free Automation.
 External Google/YouTube credentials are optional and never faked.
 """
@@ -31,11 +19,6 @@ from automation_engine import (
     get_channel_api_key,
     get_drive_status,
     get_live_pipeline_status,
-    clear_processing_cache,
-    list_channel_processing_rows,
-    pause_selected_channels,
-    resume_selected_channels,
-    clear_selected_channels_cache,
     list_api_pools,
     publish_next_scheduled_slot,
     resume_interrupted_jobs,
@@ -43,9 +26,6 @@ from automation_engine import (
     save_channel_oauth_token,
     trigger_channel_play,
     trigger_master_play,
-    start_channel_play_async,
-    start_master_play_async,
-    start_resume_selected_async,
     ensure_idol_watcher_tables,
     list_idol_watchers,
     add_idol_watcher,
@@ -53,6 +33,19 @@ from automation_engine import (
     delete_idol_watcher,
     poll_idol_watcher_once,
     run_background_automation_tick,
+    list_channel_processing_rows,
+    update_channel_processing_prefs,
+    pause_channel_processing,
+    resume_channel_processing,
+    prepare_channel_manual_retry,
+    pop_due_channel_retries,
+    clear_channel_cache_storage,
+    master_clear_cache_storage,
+    recover_interrupted_channel_processing,
+    get_processing_settings,
+    update_processing_settings,
+    _sync_channel_pm_row,
+    randomize_channel_processing_prefs,
 )
 from clipping_master_pack.tools.usa_schedule_engine import (
     DEFAULT_SLOT_TIMES,
@@ -93,7 +86,7 @@ from google_verify_service import (
 
 
 def attach_studio(app, data_dir):
-    db = Path(os.getenv('AUTOCLIP_DB_PATH', str(Path(data_dir) / 'autoclipping.db')))
+    db = Path(data_dir) / 'studio.sqlite3'
     manifest_dir = Path(data_dir) / 'dry_run_manifests'
 
     @contextlib.contextmanager
@@ -125,6 +118,7 @@ def attach_studio(app, data_dir):
         run_automation_migrations(c)
         resume_interrupted_jobs(c, Path(data_dir))
         ensure_idol_watcher_tables(c)
+        recover_interrupted_channel_processing(c)
 
     def rows(q, args=()):
         with conn() as c:
@@ -342,6 +336,7 @@ def attach_studio(app, data_dir):
                 except AutomationRuleError as exc:
                     c.rollback()
                     raise HTTPException(400, str(exc))
+            _sync_channel_pm_row(c, cid, current_step=1, progress=0, status='ready', status_detail='Ready for automation')
             c.commit()
         return {
             'id': cid,
@@ -406,6 +401,7 @@ def attach_studio(app, data_dir):
             c.execute('DELETE FROM drive_day_slots WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM processed_links WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM idol_watchers WHERE channel_id=?', (cid,))
+            c.execute('DELETE FROM channel_processing_state WHERE channel_id=?', (cid,))
             c.execute('DELETE FROM channels WHERE id=?', (cid,))
             c.commit()
         return {'ok': True}
@@ -560,8 +556,7 @@ def attach_studio(app, data_dir):
     def api_channel_play(cid: str, b: dict):
         try:
             with conn() as c:
-                return start_channel_play_async(
-                    conn,
+                return trigger_channel_play(
                     c,
                     Path(data_dir),
                     cid,
@@ -577,8 +572,7 @@ def attach_studio(app, data_dir):
     def api_master_play(b: dict):
         try:
             with conn() as c:
-                return start_master_play_async(
-                    conn,
+                return trigger_master_play(
                     c,
                     Path(data_dir),
                     link_count=int(b.get('link_count', 1)),
@@ -1106,46 +1100,6 @@ def attach_studio(app, data_dir):
         with conn() as c:
             return get_live_pipeline_status(c)
 
-    @app.get('/studio-api/pipeline/rows')
-    def api_pipeline_rows():
-        with conn() as c:
-            return {'rows': list_channel_processing_rows(c)}
-
-    @app.post('/studio-api/pipeline/pause-selected')
-    def api_pipeline_pause_selected(b: dict):
-        try:
-            with conn() as c:
-                return pause_selected_channels(c, list(b.get('channel_ids') or []))
-        except AutomationRuleError as exc:
-            raise HTTPException(400, str(exc))
-
-    @app.post('/studio-api/pipeline/resume-selected')
-    def api_pipeline_resume_selected(b: dict):
-        try:
-            with conn() as c:
-                return start_resume_selected_async(
-                    conn,
-                    c,
-                    Path(data_dir),
-                    list(b.get('channel_ids') or []),
-                    link_count=int(b.get('link_count', 1)),
-                )
-        except AutomationRuleError as exc:
-            raise HTTPException(400, str(exc))
-
-    @app.post('/studio-api/cache/clear-selected')
-    def api_clear_selected_cache(b: dict):
-        try:
-            with conn() as c:
-                return clear_selected_channels_cache(c, Path(data_dir), list(b.get('channel_ids') or []))
-        except AutomationRuleError as exc:
-            raise HTTPException(400, str(exc))
-
-    @app.post('/studio-api/cache/clear')
-    def api_clear_processing_cache():
-        with conn() as c:
-            return clear_processing_cache(c, Path(data_dir))
-
     @app.get('/studio-api/worker/status')
     def api_worker_status():
         with conn() as c:
@@ -1234,168 +1188,150 @@ def attach_studio(app, data_dir):
             raise HTTPException(400, str(exc))
 
 
-    @app.get('/studio-api/app/version')
-    def api_app_version():
-        return get_local_version_info(Path(__file__).resolve().parent)
+    # ---- Channel Processing Monitor, Pause/Resume, Cache & Max-10 Auto-Retry ----
+    _pm_dispatch_lock = threading.Lock()
+    _pm_active_workers: set[str] = set()
 
-    @app.post('/studio-api/app/update-config')
-    def api_app_update_config(b: dict):
-        return save_update_config(
-            Path(__file__).resolve().parent,
-            update_manifest_url=b.get('update_manifest_url'),
-            github_repo=b.get('github_repo'),
-            channel=b.get('channel'),
-        )
+    def _spawn_channel_worker(cid: str, start_step: int = 1) -> bool:
+        with conn() as c:
+            settings = get_processing_settings(c)
+            limit = int(settings.get('max_concurrent_workers', 2))
+        with _pm_dispatch_lock:
+            if cid in _pm_active_workers:
+                return False
+            if len(_pm_active_workers) >= limit:
+                with conn() as c:
+                    _sync_channel_pm_row(
+                        c,
+                        cid,
+                        current_step=start_step,
+                        status='queued',
+                        status_detail=f'Queued (Active slots {len(_pm_active_workers)}/{limit} busy)',
+                    )
+                return False
+            _pm_active_workers.add(cid)
 
-    @app.get('/studio-api/app/check-update')
-    def api_app_check_update(manifest_url: str | None = None, github_repo: str | None = None):
-        return check_for_updates(
-            Path(__file__).resolve().parent,
-            manifest_url_override=manifest_url,
-            github_repo_override=github_repo,
-        )
+        def _worker_job():
+            try:
+                with conn() as c:
+                    trigger_channel_play(c, Path(data_dir), cid, link_count=1, start_step=start_step)
+            except Exception:
+                pass
+            finally:
+                with _pm_dispatch_lock:
+                    _pm_active_workers.discard(cid)
 
-    @app.post('/studio-api/app/apply-update')
-    def api_app_apply_update(b: dict | None = None):
-        payload = b or {}
-        root = Path(__file__).resolve().parent
-        zip_url = str(payload.get('zip_url') or '').strip()
-        if not zip_url:
-            chk = check_for_updates(root)
-            zip_url = str(chk.get('zip_url') or '').strip()
-        if not zip_url:
-            raise HTTPException(400, 'No update ZIP URL available. Configure GitHub Repo / Manifest URL or upload a release ZIP.')
+        threading.Thread(target=_worker_job, name=f'pm-ch-{cid[:8]}', daemon=True).start()
+        return True
+
+    def _pm_retry_scheduler_loop():
+        while not _stop_event.is_set():
+            try:
+                due_list = []
+                with conn() as c:
+                    due_list = pop_due_channel_retries(c)
+                for cid, step in due_list:
+                    _spawn_channel_worker(cid, start_step=step)
+            except Exception:
+                pass
+            _stop_event.wait(2.0)
+
+    if os.environ.get('AUTOCLIP_DISABLE_BG_THREAD') != '1':
+        threading.Thread(target=_pm_retry_scheduler_loop, name='autoclip-pm-retry-worker', daemon=True).start()
+
+    @app.get('/studio-api/channels/processing')
+    def api_list_channel_processing():
+        with conn() as c:
+            return list_channel_processing_rows(c, Path(data_dir))
+
+    @app.put('/studio-api/channels/{cid}/processing-prefs')
+    def api_update_channel_processing_prefs(cid: str, b: dict):
         try:
-            res = download_and_apply_update(root, zip_url)
-            if payload.get('auto_restart', True):
-                schedule_process_restart(1.2)
-            return res
-        except Exception as exc:
-            raise HTTPException(400, f'Update failed: {exc}')
-
-    @app.post('/studio-api/app/upload-update-zip')
-    async def api_app_upload_update_zip(file: UploadFile = File(...), auto_restart: bool = True):
-        raw = await file.read()
-        try:
-            res = apply_update_from_zip_bytes(Path(__file__).resolve().parent, raw)
-            if auto_restart:
-                schedule_process_restart(1.2)
-            return res
-        except Exception as exc:
-            raise HTTPException(400, f'ZIP update failed: {exc}')
-
-    @app.post('/studio-api/app/export-share-zip')
-    def api_app_export_share_zip(b: dict | None = None):
-        payload = b or {}
-        fname, data = build_shareable_package(
-            Path(__file__).resolve().parent,
-            bump_version=payload.get('version'),
-            changelog=payload.get('changelog'),
-        )
-        return Response(
-            content=data,
-            media_type='application/zip',
-            headers={'Content-Disposition': f'attachment; filename="{fname}"'},
-        )
-
-    # --- ZONGI Aurora Pro Queue, Pause/Resume Gate, Scoped Cache & Recovery Endpoints ---
-    from pro_queue_manager import (
-        open_pro_db,
-        init_pro_tables,
-        get_pro_state,
-        store_pro_channel,
-        update_pro_channel_prefs,
-        set_global_pause,
-        set_channel_pause,
-        run_pro_channel_job,
-        update_pro_settings,
-        scoped_cache_cleanup,
-        recover_interrupted_checkpoints,
-    )
-
-    with open_pro_db(Path(data_dir)) as pc:
-        init_pro_tables(pc)
-        recover_interrupted_checkpoints(pc)
-
-    @app.get('/studio-api/pro/state')
-    def api_pro_state():
-        with open_pro_db(Path(data_dir)) as pc:
-            return get_pro_state(pc)
-
-    @app.post('/studio-api/pro/channels')
-    def api_pro_store_channel(b: dict):
-        try:
-            with open_pro_db(Path(data_dir)) as pc:
-                return store_pro_channel(
-                    pc,
-                    name=str(b.get('name', '')),
-                    url=str(b.get('url', '')),
-                    layout_mode=str(b.get('layout_mode', 'splite50')),
-                    upload_mode=str(b.get('upload_mode', 'auto_usa_peak')),
+            with conn() as c:
+                return update_channel_processing_prefs(
+                    c,
+                    cid,
+                    layout=b.get('layout'),
+                    publish_mode=b.get('publish_mode'),
                 )
-        except ValueError as exc:
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except AutomationRuleError as exc:
             raise HTTPException(400, str(exc))
 
-    @app.patch('/studio-api/pro/channels/{cid}')
-    def api_pro_patch_channel(cid: str, b: dict):
+    @app.post('/studio-api/channels/{cid}/run-now')
+    def api_channel_run_now(cid: str):
+        with conn() as c:
+            ch = c.execute('SELECT id, name FROM channels WHERE id=?', (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, f"Channel '{cid}' not found.")
+            row = c.execute('SELECT current_step FROM channel_processing_state WHERE channel_id=?', (cid,)).fetchone()
+            step = int(row['current_step'] or 1) if row else 1
+        started = _spawn_channel_worker(cid, start_step=step)
+        return {
+            'ok': True,
+            'started': started,
+            'message': f"Started {ch['name']} from Point 0{step}." if started else f"Queued {ch['name']} (waiting for free worker slot).",
+        }
+
+    @app.post('/studio-api/channels/{cid}/pause')
+    def api_channel_pause(cid: str):
         try:
-            with open_pro_db(Path(data_dir)) as pc:
-                return update_pro_channel_prefs(
-                    pc,
-                    cid=cid,
-                    layout_mode=b.get('layout_mode'),
-                    upload_mode=b.get('upload_mode'),
-                )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            with conn() as c:
+                return pause_channel_processing(c, cid)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
 
-    @app.post('/studio-api/pro/channels/{cid}/run')
-    def api_pro_run_channel(cid: str):
+    @app.post('/studio-api/channels/{cid}/resume')
+    def api_channel_resume(cid: str):
         try:
-            return run_pro_channel_job(Path(data_dir), cid)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            with conn() as c:
+                return resume_channel_processing(c, cid)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
 
-    @app.post('/studio-api/pro/pause-global')
-    def api_pro_pause_global(b: dict):
-        with open_pro_db(Path(data_dir)) as pc:
-            return set_global_pause(
-                pc,
-                paused=bool(b.get('paused', True)),
-                mode=str(b.get('mode', 'immediate')),
+    @app.post('/studio-api/channels/{cid}/retry')
+    def api_channel_retry_now(cid: str):
+        try:
+            with conn() as c:
+                res = prepare_channel_manual_retry(c, cid)
+            _spawn_channel_worker(cid, start_step=res['step'])
+            return res
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post('/studio-api/channels/{cid}/clear-cache')
+    def api_channel_clear_cache(cid: str, b: dict | None = None):
+        payload = b or {}
+        try:
+            with conn() as c:
+                return clear_channel_cache_storage(c, Path(data_dir), cid, mode=str(payload.get('mode', 'safe')))
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post('/studio-api/cache/master-clear')
+    def api_master_clear_cache():
+        with conn() as c:
+            return master_clear_cache_storage(c, Path(data_dir))
+
+    @app.post('/studio-api/settings/processing-options')
+    def api_update_processing_options(b: dict):
+        with conn() as c:
+            st = update_processing_settings(
+                c,
+                auto_retry_enabled=b.get('auto_retry_enabled'),
+                auto_recover_enabled=b.get('auto_recover_enabled'),
+                max_concurrent_workers=b.get('max_concurrent_workers'),
             )
+        return {'ok': True, 'settings': st, 'message': 'Updated Channel Processing Monitor settings.'}
 
-    @app.post('/studio-api/pro/channels/{cid}/pause')
-    def api_pro_pause_channel(cid: str, b: dict):
-        with open_pro_db(Path(data_dir)) as pc:
-            return set_channel_pause(
-                pc,
-                cid=cid,
-                paused=bool(b.get('paused', True)),
-                mode=str(b.get('mode', 'immediate')),
-            )
 
-    @app.post('/studio-api/pro/settings')
-    def api_pro_settings(b: dict):
-        with open_pro_db(Path(data_dir)) as pc:
-            return update_pro_settings(
-                pc,
-                max_workers=b.get('max_concurrent_workers'),
-                usa_peak_lock=b.get('usa_peak_window_lock'),
-            )
-
-    @app.post('/studio-api/pro/cache/cleanup')
-    def api_pro_cache_cleanup(b: dict):
-        with open_pro_db(Path(data_dir)) as pc:
-            return scoped_cache_cleanup(
-                pc,
-                Path(data_dir),
-                channel_ids=b.get('channel_ids'),
-                depth=str(b.get('depth', 'safe')),
-            )
-
-    @app.post('/studio-api/pro/recover')
-    def api_pro_recover():
-        with open_pro_db(Path(data_dir)) as pc:
-            return recover_interrupted_checkpoints(pc)
-
+    @app.post('/studio-api/channels/{cid}/randomize-prefs')
+    def api_randomize_channel_prefs(cid: str, b: dict | None = None):
+        payload = b or {}
+        has_facecam = bool(payload.get('has_facecam', True))
+        try:
+            with conn() as c:
+                return randomize_channel_processing_prefs(c, cid, has_facecam=has_facecam)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))

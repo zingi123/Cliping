@@ -12,10 +12,12 @@ Implements:
 import datetime as dt
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -35,7 +37,7 @@ from clipping_master_pack.tools.usa_schedule_engine import (
 
 MAX_CHANNELS_PER_API_HARD_LIMIT = 3
 SLOT_NAMES = ("first", "second", "third")
-TRIO_LAYOUTS = ("split_50", "game_big", "cam_bottom")
+TRIO_LAYOUTS = ("split_50", "game_big", "cam_bottom", "full_screen")
 RETRY_DELAY_SECONDS = 15 * 60
 
 
@@ -44,10 +46,6 @@ from google_verify_service import (
     get_verification_status,
     upload_file_to_real_drive,
 )
-
-
-class PipelinePausedError(RuntimeError):
-    """Raised immediately when the user pauses a running channel job from the processing table."""
 
 
 class AutomationRuleError(ValueError):
@@ -108,7 +106,31 @@ def run_automation_migrations(conn: sqlite3.Connection) -> None:
 
     conn.executescript(
         """
-        CREATE TABLE IF NOT EXISTS api_pools (
+        CREATE TABLE IF NOT EXISTS channel_processing_state (
+            channel_id TEXT PRIMARY KEY,
+            layout TEXT NOT NULL DEFAULT 'splite50',
+            publish_mode TEXT NOT NULL DEFAULT 'auto_usa_peak',
+            current_step INTEGER NOT NULL DEFAULT 1,
+            progress INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ready',
+            has_error INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT NOT NULL DEFAULT '',
+            status_detail TEXT NOT NULL DEFAULT '',
+            elapsed TEXT NOT NULL DEFAULT '0.0s',
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 10,
+            next_retry_at REAL NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS processing_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            auto_retry_enabled INTEGER NOT NULL DEFAULT 1,
+            auto_recover_enabled INTEGER NOT NULL DEFAULT 1,
+            max_concurrent_workers INTEGER NOT NULL DEFAULT 2
+        );
+        INSERT OR IGNORE INTO processing_settings (id, auto_retry_enabled, auto_recover_enabled, max_concurrent_workers)
+        VALUES (1, 1, 1, 2);
+                CREATE TABLE IF NOT EXISTS api_pools (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             youtube_api_key TEXT NOT NULL,
@@ -995,24 +1017,15 @@ def _write_clip_package_files(
     else:
         cmd += ["-filter_complex", full_filter, "-map", final_v, "-map", "0:a?", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
 
-    tmp_mp4.unlink(missing_ok=True)
-    from encoders import h264 as pick_h264_encoders
-    enc_candidates = pick_h264_encoders(cq=20, x264_preset="veryfast", nv_preset="p4")
-    res = None
-    for enc_args in enc_candidates:
+    cmd += [
+        "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "160k", "-shortest",
+        str(tmp_mp4),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    if res.returncode != 0 or not tmp_mp4.exists() or tmp_mp4.stat().st_size < 10_000:
         tmp_mp4.unlink(missing_ok=True)
-        attempt_cmd = list(cmd) + list(enc_args) + [
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-shortest",
-            str(tmp_mp4),
-        ]
-        res = subprocess.run(attempt_cmd, capture_output=True, text=True, timeout=180)
-        if res.returncode == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size >= 10_000:
-            break
-    if res is None or res.returncode != 0 or not tmp_mp4.exists() or tmp_mp4.stat().st_size < 10_000:
-        tmp_mp4.unlink(missing_ok=True)
-        err_msg = (res.stderr[:220] if res else "unknown error")
-        raise AutomationRuleError(f"FFmpeg render failed for {slot_name}: {err_msg}")
+        raise AutomationRuleError(f"FFmpeg render failed for {slot_name}: {res.stderr[:220]}")
 
     tmp_mp4.replace(video_path)
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1080,7 +1093,6 @@ def get_live_pipeline_status(conn: sqlite3.Connection) -> dict:
             "elapsed_seconds": 0.0,
             "stage_timings": {},
             "status_message": "Idle — waiting to start pipeline.",
-            "rows": list_channel_processing_rows(conn) if has_pj else [],
         }
 
     row = conn.execute(
@@ -1107,7 +1119,6 @@ def get_live_pipeline_status(conn: sqlite3.Connection) -> dict:
             "elapsed_seconds": 0.0,
             "stage_timings": {},
             "status_message": "Idle — waiting to start pipeline.",
-            "rows": list_channel_processing_rows(conn) if has_pj else [],
         }
 
     d = dict(row)
@@ -1137,272 +1148,6 @@ def get_live_pipeline_status(conn: sqlite3.Connection) -> dict:
         "elapsed_seconds": elapsed,
         "stage_timings": timings,
         "status_message": d.get("status_message") or "",
-        "rows": list_channel_processing_rows(conn),
-    }
-
-
-
-
-
-
-def _is_job_paused(conn: sqlite3.Connection, job_id: str) -> bool:
-    row = conn.execute("SELECT stage FROM pipeline_jobs WHERE id=?", (job_id,)).fetchone()
-    return bool(row and row["stage"] == "paused")
-
-
-def list_channel_processing_rows(conn: sqlite3.Connection) -> list[dict]:
-    """Returns one live processing row per channel for the Overview processing table:
-    (no, channel_id, channel_name, current_point, point_label, progress_percent, elapsed_seconds, stage, status_message, active, paused).
-    """
-    has_ch = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").fetchone()
-    if not has_ch:
-        return []
-    channels_rows = conn.execute("SELECT id, name FROM channels ORDER BY created ASC").fetchall()
-    has_pj = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_jobs'").fetchone()
-
-    out: list[dict] = []
-    now_t = time.time()
-    for idx, ch in enumerate(channels_rows, start=1):
-        cid = ch["id"]
-        cname = ch["name"] or cid
-        job = None
-        if has_pj:
-            job = conn.execute(
-                """
-                SELECT * FROM pipeline_jobs
-                WHERE channel_id=?
-                ORDER BY
-                    CASE
-                        WHEN stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa') THEN 0
-                        WHEN stage = 'paused' THEN 1
-                        ELSE 2
-                    END ASC,
-                    updated_at DESC
-                LIMIT 1
-                """,
-                (cid,),
-            ).fetchone()
-        if not job:
-            out.append({
-                "no": idx,
-                "job_id": None,
-                "channel_id": cid,
-                "channel_name": cname,
-                "current_point": 0,
-                "point_label": "Point 00 · Ready",
-                "progress_percent": 0,
-                "elapsed_seconds": 0.0,
-                "stage": "idle",
-                "status_message": "Ready to process",
-                "active": False,
-                "paused": False,
-            })
-            continue
-
-        d = dict(job)
-        stg = d.get("stage") or "idle"
-        is_act = stg in ("queued", "discovering", "slicing_and_rendering", "uploading_drive", "queuing_usa")
-        is_paused = stg == "paused"
-        started = float(d.get("started_at") or d.get("created_at") or 0.0)
-        end_ref = now_t if is_act else float(d.get("updated_at") or started)
-        elapsed = round(max(0.0, end_ref - started), 1) if started > 0 else 0.0
-        cur_pt = int(d.get("current_point") or (5 if stg == "completed" else 0))
-        pct = int(d.get("progress_percent") or (100 if stg == "completed" else 0))
-        if cur_pt > 0:
-            pt_lbl = PIPELINE_POINT_LABELS.get(cur_pt, f"Point {cur_pt:02d}")
-        else:
-            pt_lbl = "Point 00 · Ready"
-        out.append({
-            "no": idx,
-            "job_id": d["id"],
-            "channel_id": cid,
-            "channel_name": cname,
-            "current_point": cur_pt,
-            "point_label": pt_lbl,
-            "progress_percent": pct,
-            "elapsed_seconds": elapsed,
-            "stage": stg,
-            "status_message": d.get("status_message") or "",
-            "active": is_act,
-            "paused": is_paused,
-        })
-    return out
-
-
-def pause_selected_channels(conn: sqlite3.Connection, channel_ids: list[str]) -> dict:
-    """Pauses active/queued processing jobs for the selected channel IDs while preserving current point & percent."""
-    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
-    if not ids:
-        raise AutomationRuleError("Select at least one channel row in the list first.")
-    paused_count = 0
-    now_t = time.time()
-    for cid in ids:
-        rows = conn.execute(
-            """
-            SELECT id, current_point, progress_percent FROM pipeline_jobs
-            WHERE channel_id=? AND stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa')
-            """,
-            (cid,),
-        ).fetchall()
-        for r in rows:
-            pt = int(r["current_point"] or 1)
-            pct = int(r["progress_percent"] or 0)
-            conn.execute(
-                "UPDATE pipeline_jobs SET stage='paused', status_message=?, updated_at=? WHERE id=?",
-                (f"Paused at Point {pt:02d} ({pct}%) — click Resume to continue.", now_t, r["id"]),
-            )
-            paused_count += 1
-    conn.commit()
-    return {"ok": True, "paused_count": paused_count, "channel_ids": ids, "rows": list_channel_processing_rows(conn)}
-
-
-def resume_selected_channels(conn: sqlite3.Connection, data_dir: Path, channel_ids: list[str], link_count: int = 1) -> dict:
-    """Resumes paused or interrupted jobs for the selected channels (or starts them if idle)."""
-    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
-    if not ids:
-        raise AutomationRuleError("Select at least one channel row in the list first.")
-    resumed = []
-    errors = []
-    for cid in ids:
-        try:
-            conn.execute(
-                "UPDATE pipeline_jobs SET stage='resumed_replaced', updated_at=? WHERE channel_id=? AND stage IN ('paused', 'interrupted_recoverable')",
-                (time.time(), cid),
-            )
-            conn.commit()
-            res = trigger_channel_play(conn, data_dir, channel_id=cid, link_count=link_count)
-            resumed.append(res)
-        except Exception as exc:
-            errors.append({"channel_id": cid, "error": str(exc)})
-    return {
-        "ok": len(errors) == 0,
-        "resumed_count": len(resumed),
-        "results": resumed,
-        "errors": errors,
-        "rows": list_channel_processing_rows(conn),
-    }
-
-
-def clear_selected_channels_cache(conn: sqlite3.Connection, data_dir: Path, channel_ids: list[str]) -> dict:
-    """Clears temporary processing files & resets stuck/paused job status ONLY for the selected channels,
-    strictly preserving all completed videos/metadata in Drive Day 1-7.
-    """
-    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
-    if not ids:
-        raise AutomationRuleError("Select at least one channel row in the list first.")
-
-    removed_files = 0
-    freed_bytes = 0
-    temp_patterns = (".*.tmp.*", "*.tmp.mp4", "*.part", "*.ytdl", "*_sfx.wav")
-    cleared_jobs = 0
-
-    for cid in ids:
-        ch = conn.execute("SELECT name FROM channels WHERE id=?", (cid,)).fetchone()
-        ch_folder_name = _safe_folder_name(ch["name"]) if ch and ch["name"] else cid
-        candidate_dirs = [p for p in data_dir.rglob(ch_folder_name) if p.is_dir()]
-        for cdir in candidate_dirs:
-            for pat in temp_patterns:
-                for p in cdir.rglob(pat):
-                    if p.is_file():
-                        try:
-                            sz = p.stat().st_size
-                            p.unlink(missing_ok=True)
-                            removed_files += 1
-                            freed_bytes += sz
-                        except OSError:
-                            pass
-            for d in list(cdir.rglob("*")):
-                if d.is_dir() and d.name in ("_mix_work", "raw_downloads", "tmp_cache", "cache"):
-                    for f in list(d.rglob("*")):
-                        if f.is_file():
-                            try:
-                                sz = f.stat().st_size
-                                f.unlink(missing_ok=True)
-                                removed_files += 1
-                                freed_bytes += sz
-                            except OSError:
-                                pass
-                    try:
-                        d.rmdir()
-                    except OSError:
-                        pass
-
-        cur = conn.execute(
-            "DELETE FROM pipeline_jobs WHERE channel_id=? AND stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa', 'paused', 'failed', 'error', 'interrupted_recoverable')",
-            (cid,),
-        )
-        cleared_jobs += cur.rowcount or 0
-        conn.execute(
-            "UPDATE pipeline_jobs SET stage='cleared', progress_percent=0, current_point=0, status_message='Channel cache cleared — ready.' WHERE channel_id=?",
-            (cid,),
-        )
-
-    conn.commit()
-    return {
-        "ok": True,
-        "channel_ids": ids,
-        "removed_files": removed_files,
-        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
-        "cleared_jobs": cleared_jobs,
-        "preserved_results": True,
-        "rows": list_channel_processing_rows(conn),
-    }
-
-
-def clear_processing_cache(conn: sqlite3.Connection, data_dir: Path) -> dict:
-    """Clears ONLY temporary processing files, stuck jobs, and scratch caches.
-    Strictly preserves all completed results (drive_day_slots, finalized first/second/third.mp4 + .json, channels, API pools).
-    """
-    removed_files = 0
-    freed_bytes = 0
-    temp_patterns = (".*.tmp.*", "*.tmp.mp4", "*.part", "*.ytdl", "*_sfx.wav")
-
-    for pat in temp_patterns:
-        for p in data_dir.rglob(pat):
-            if p.is_file():
-                try:
-                    sz = p.stat().st_size
-                    p.unlink(missing_ok=True)
-                    removed_files += 1
-                    freed_bytes += sz
-                except OSError:
-                    pass
-
-    for d in list(data_dir.rglob("*")):
-        if d.is_dir() and d.name in ("_mix_work", "raw_downloads", "tmp_cache", "cache"):
-            for f in list(d.rglob("*")):
-                if f.is_file():
-                    try:
-                        sz = f.stat().st_size
-                        f.unlink(missing_ok=True)
-                        removed_files += 1
-                        freed_bytes += sz
-                    except OSError:
-                        pass
-            try:
-                d.rmdir()
-            except OSError:
-                pass
-
-    cleared_jobs = 0
-    has_pj = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_jobs'").fetchone()
-    if has_pj:
-        cur = conn.execute(
-            "DELETE FROM pipeline_jobs WHERE stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa', 'paused', 'interrupted_recoverable', 'failed', 'error')"
-        )
-        cleared_jobs = cur.rowcount or 0
-        conn.execute(
-            "UPDATE pipeline_jobs SET stage='cleared', status_message='Processing cache cleared — ready for next run.'"
-        )
-        conn.commit()
-
-    return {
-        "ok": True,
-        "removed_files": removed_files,
-        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
-        "cleared_jobs": cleared_jobs,
-        "preserved_results": True,
-        "rows": list_channel_processing_rows(conn),
     }
 
 
@@ -1645,7 +1390,7 @@ def trigger_channel_play(
     link_count: int = 1,
     manual_links: list[str] | None = None,
     search_fn=None,
-    existing_job_id: str | None = None,
+    start_step: int = 1,
 ) -> dict:
     require_drive_connected(conn, data_dir)
     require_verified_pipeline(conn, data_dir, channel_id)
@@ -1654,44 +1399,30 @@ def trigger_channel_play(
     if not ch:
         raise KeyError(f"Channel '{channel_id}' not found.")
 
+    job_id = "job_" + uuid.uuid4().hex[:12]
     t_start = time.time()
     timings: dict[str, float] = {"01": 0.0, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
     step_t0 = t_start
     active_pt = 1
 
-    if existing_job_id:
-        job_id = existing_job_id
-        conn.execute(
-            """
-            UPDATE pipeline_jobs
-            SET stage='discovering', status_message=?, progress_percent=8, current_point=1,
-                started_at=?, stage_timings_json=?, updated_at=?
-            WHERE id=?
-            """,
-            (f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", t_start, json.dumps(timings), t_start, job_id),
+    conn.execute(
+        """
+        INSERT INTO pipeline_jobs(
+            id, channel_id, requested_links, completed_links, stage, status_message, state_json,
+            progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
         )
-    else:
-        job_id = "job_" + uuid.uuid4().hex[:12]
-        conn.execute(
-            """
-            INSERT INTO pipeline_jobs(
-                id, channel_id, requested_links, completed_links, stage, status_message, state_json,
-                progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
-            )
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                job_id, channel_id, n_links, 0, "discovering",
-                f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", "{}",
-                8, 1, t_start, json.dumps(timings), t_start, t_start,
-            ),
-        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            job_id, channel_id, n_links, 0, "discovering",
+            f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", "{}",
+            8, 1, t_start, json.dumps(timings), t_start, t_start,
+        ),
+    )
     conn.commit()
 
     def _on_progress(pt: int, sub_pct: int, stg: str, msg: str, link_idx: int = 1) -> None:
         nonlocal step_t0, active_pt
-        if _is_job_paused(conn, job_id):
-            raise PipelinePausedError(f"Job {job_id} paused by user at Point {pt:02d}.")
         now_t = time.time()
         if pt != active_pt:
             key_prev = f"{active_pt:02d}"
@@ -1703,11 +1434,42 @@ def trigger_channel_play(
         base = 20.0 + (link_idx - 1) * span
         norm_ratio = max(0.0, min(1.0, (sub_pct - 20.0) / 75.0))
         overall_pct = int(round(base + norm_ratio * span))
+        get_channel_pause_gate(channel_id).wait()
         _update_pipeline_progress(
             conn, job_id, point=pt, percent=overall_pct, stage=stg, message=msg, timings=timings
         )
+        _sync_channel_pm_row(
+            conn,
+            channel_id,
+            current_step=pt,
+            progress=overall_pct,
+            status="running",
+            has_error=0,
+            error_message="",
+            status_detail=msg,
+            elapsed=f"{round(max(0.0, now_t - t_start), 1)}s",
+        )
+
+    resume_step = max(1, min(5, int(start_step or 1)))
+    _run_pick = pick_random_layout_and_mode(channel_id, has_facecam=True)
+    conn.execute(
+        "UPDATE channel_processing_state SET layout = ?, publish_mode = ? WHERE channel_id = ?",
+        (_run_pick["layout"], _run_pick["publish_mode"], channel_id),
+    )
+    _sync_channel_pm_row(
+        conn,
+        channel_id,
+        current_step=resume_step,
+        progress=max(5, (resume_step - 1) * 20),
+        status="running",
+        has_error=0,
+        error_message="",
+        status_detail=f"Point 0{resume_step}: Running pipeline for {ch['name']}...",
+        elapsed="0.0s",
+    )
 
     try:
+        get_channel_pause_gate(channel_id).wait()
         links = discover_eligible_links(
             conn,
             channel_id=channel_id,
@@ -1767,6 +1529,18 @@ def trigger_channel_play(
             timings=timings,
             completed_links=n_links,
         )
+        _sync_channel_pm_row(
+            conn,
+            channel_id,
+            current_step=5,
+            progress=100,
+            status="ready",
+            has_error=0,
+            error_message="",
+            status_detail=f"Completed {n_links * 3} videos in {total_sec}s",
+            elapsed=f"{total_sec}s",
+            reset_retries=True,
+        )
         return {
             "ok": True,
             "job_id": job_id,
@@ -1776,247 +1550,14 @@ def trigger_channel_play(
             "total_videos_created": n_links * 3,
             "batches": batches,
         }
-    except PipelinePausedError:
-        return {
-            "ok": True,
-            "paused": True,
-            "job_id": job_id,
-            "channel_id": channel_id,
-            "channel_name": ch["name"],
-            "total_videos_created": 0,
-        }
     except Exception as exc:
         conn.execute(
             "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
             (str(exc), time.time(), job_id),
         )
+        report_channel_step_failure(conn, channel_id, active_pt, str(exc))
         conn.commit()
         raise
-
-
-
-
-def _enqueue_channel_job_row(conn: sqlite3.Connection, channel_id: str, n_links: int, label_prefix: str = "Loading") -> str:
-    ch = conn.execute("SELECT id, name FROM channels WHERE id=?", (channel_id,)).fetchone()
-    if not ch:
-        raise KeyError(f"Channel '{channel_id}' not found.")
-    job_id = "job_" + uuid.uuid4().hex[:12]
-    now_t = time.time()
-    timings = {"01": 0.0, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
-    conn.execute(
-        """
-        INSERT INTO pipeline_jobs(
-            id, channel_id, requested_links, completed_links, stage, status_message, state_json,
-            progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
-        )
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            job_id,
-            channel_id,
-            n_links,
-            0,
-            "queued",
-            f"{label_prefix}: Preparing {n_links} link(s) for {ch['name']}...",
-            "{}",
-            4,
-            1,
-            now_t,
-            json.dumps(timings),
-            now_t,
-            now_t,
-        ),
-    )
-    conn.commit()
-    return job_id
-
-
-def start_channel_play_async(
-    conn_factory,
-    conn: sqlite3.Connection,
-    data_dir: Path,
-    channel_id: str,
-    link_count: int = 1,
-    manual_links: list[str] | None = None,
-) -> dict:
-    """Validates rules synchronously, creates a live `queued` row immediately so the Processing Table
-    shows an active loading spinner right away, and executes the heavy download/render/upload in a background thread.
-    """
-    require_drive_connected(conn, data_dir)
-    require_verified_pipeline(conn, data_dir, channel_id)
-    n_links = max(1, min(21, int(link_count)))
-    ch = conn.execute("SELECT id, name FROM channels WHERE id=?", (channel_id,)).fetchone()
-    if not ch:
-        raise KeyError(f"Channel '{channel_id}' not found.")
-
-    job_id = _enqueue_channel_job_row(conn, channel_id, n_links, label_prefix="Loading")
-
-    def _bg_worker():
-        try:
-            with conn_factory() as bg_c:
-                trigger_channel_play(
-                    bg_c,
-                    data_dir,
-                    channel_id=channel_id,
-                    link_count=n_links,
-                    manual_links=manual_links,
-                    existing_job_id=job_id,
-                )
-        except Exception as exc:
-            try:
-                with conn_factory() as bg_c:
-                    bg_c.execute(
-                        "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
-                        (str(exc), time.time(), job_id),
-                    )
-                    bg_c.commit()
-            except Exception:
-                pass
-
-    threading.Thread(target=_bg_worker, name=f"autoclip-{channel_id[:6]}", daemon=True).start()
-    return {
-        "ok": True,
-        "started": True,
-        "async": True,
-        "job_id": job_id,
-        "channel_id": channel_id,
-        "channel_name": ch["name"],
-        "requested_links": n_links,
-        "rows": list_channel_processing_rows(conn),
-    }
-
-
-def start_master_play_async(
-    conn_factory,
-    conn: sqlite3.Connection,
-    data_dir: Path,
-    link_count: int = 1,
-    channel_ids: list[str] | None = None,
-    run_all: bool = False,
-    manual_links_by_channel: dict[str, list[str]] | None = None,
-) -> dict:
-    require_drive_connected(conn, data_dir)
-    all_channels = [dict(r) for r in conn.execute("SELECT id, name FROM channels ORDER BY created ASC").fetchall()]
-    if not all_channels:
-        raise AutomationRuleError("Create at least one YouTube channel before running Master Play.")
-
-    if run_all or not channel_ids:
-        target_ids = [c["id"] for c in all_channels]
-    else:
-        valid_set = {c["id"] for c in all_channels}
-        target_ids = [cid for cid in channel_ids if cid in valid_set]
-        if not target_ids:
-            raise AutomationRuleError("Select at least one valid channel for Master Play.")
-
-    n_links = max(1, min(21, int(link_count)))
-    queued_jobs: list[tuple[str, str]] = []
-    errors: list[dict] = []
-    for cid in target_ids:
-        try:
-            require_verified_pipeline(conn, data_dir, cid)
-            jid = _enqueue_channel_job_row(conn, cid, n_links, label_prefix="Loading")
-            queued_jobs.append((cid, jid))
-        except Exception as exc:
-            errors.append({"channel_id": cid, "error": str(exc)})
-
-    if not queued_jobs and errors:
-        raise AutomationRuleError(errors[0]["error"])
-
-    def _bg_master():
-        for cid, jid in queued_jobs:
-            m_links = (manual_links_by_channel or {}).get(cid)
-            try:
-                with conn_factory() as bg_c:
-                    trigger_channel_play(
-                        bg_c,
-                        data_dir,
-                        channel_id=cid,
-                        link_count=n_links,
-                        manual_links=m_links,
-                        existing_job_id=jid,
-                    )
-            except Exception as exc:
-                try:
-                    with conn_factory() as bg_c:
-                        bg_c.execute(
-                            "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
-                            (str(exc), time.time(), jid),
-                        )
-                        bg_c.commit()
-                except Exception:
-                    pass
-
-    threading.Thread(target=_bg_master, name="autoclip-master", daemon=True).start()
-    return {
-        "ok": True,
-        "started": True,
-        "async": True,
-        "queued_channels": len(queued_jobs),
-        "errors": errors,
-        "rows": list_channel_processing_rows(conn),
-    }
-
-
-def start_resume_selected_async(
-    conn_factory,
-    conn: sqlite3.Connection,
-    data_dir: Path,
-    channel_ids: list[str],
-    link_count: int = 1,
-) -> dict:
-    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
-    if not ids:
-        raise AutomationRuleError("Select at least one channel row in the list first.")
-    require_drive_connected(conn, data_dir)
-    n_links = max(1, min(21, int(link_count)))
-    queued_jobs: list[tuple[str, str]] = []
-    errors: list[dict] = []
-    for cid in ids:
-        try:
-            require_verified_pipeline(conn, data_dir, cid)
-            conn.execute(
-                "UPDATE pipeline_jobs SET stage='resumed_replaced', updated_at=? WHERE channel_id=? AND stage IN ('paused', 'interrupted_recoverable')",
-                (time.time(), cid),
-            )
-            jid = _enqueue_channel_job_row(conn, cid, n_links, label_prefix="Resuming")
-            queued_jobs.append((cid, jid))
-        except Exception as exc:
-            errors.append({"channel_id": cid, "error": str(exc)})
-
-    if not queued_jobs and errors:
-        raise AutomationRuleError(errors[0]["error"])
-
-    def _bg_resume():
-        for cid, jid in queued_jobs:
-            try:
-                with conn_factory() as bg_c:
-                    trigger_channel_play(
-                        bg_c,
-                        data_dir,
-                        channel_id=cid,
-                        link_count=n_links,
-                        existing_job_id=jid,
-                    )
-            except Exception as exc:
-                try:
-                    with conn_factory() as bg_c:
-                        bg_c.execute(
-                            "UPDATE pipeline_jobs SET stage='failed', status_message=?, updated_at=? WHERE id=?",
-                            (str(exc), time.time(), jid),
-                        )
-                        bg_c.commit()
-                except Exception:
-                    pass
-
-    threading.Thread(target=_bg_resume, name="autoclip-resume", daemon=True).start()
-    return {
-        "ok": True,
-        "started": True,
-        "async": True,
-        "resumed_count": len(queued_jobs),
-        "errors": errors,
-        "rows": list_channel_processing_rows(conn),
-    }
 
 
 def trigger_master_play(
@@ -2734,4 +2275,613 @@ def run_background_automation_tick(
         "published": published_total,
         "errors": errors,
         "summary": summary,
+    }
+
+# ---------------------------------------------------------------------------
+# 8. Channel Processing Monitor, Pause Gates, Cache Cleanup & Max-10 Auto-Retry
+# ---------------------------------------------------------------------------
+
+MAX_CHANNEL_AUTO_RETRIES = 10
+_CHANNEL_PAUSE_GATES: dict[str, threading.Event] = {}
+_CHANNEL_GATES_LOCK = threading.Lock()
+
+
+def get_channel_pause_gate(channel_id: str) -> threading.Event:
+    with _CHANNEL_GATES_LOCK:
+        gate = _CHANNEL_PAUSE_GATES.get(channel_id)
+        if gate is None:
+            gate = threading.Event()
+            gate.set()
+            _CHANNEL_PAUSE_GATES[channel_id] = gate
+        return gate
+
+
+def _ensure_pm_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS channel_processing_state (
+            channel_id TEXT PRIMARY KEY,
+            layout TEXT NOT NULL DEFAULT 'splite50',
+            publish_mode TEXT NOT NULL DEFAULT 'auto_usa_peak',
+            current_step INTEGER NOT NULL DEFAULT 1,
+            progress INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ready',
+            has_error INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT NOT NULL DEFAULT '',
+            status_detail TEXT NOT NULL DEFAULT '',
+            elapsed TEXT NOT NULL DEFAULT '0.0s',
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 10,
+            next_retry_at REAL NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS processing_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            auto_retry_enabled INTEGER NOT NULL DEFAULT 1,
+            auto_recover_enabled INTEGER NOT NULL DEFAULT 1,
+            max_concurrent_workers INTEGER NOT NULL DEFAULT 2
+        );
+        INSERT OR IGNORE INTO processing_settings (id, auto_retry_enabled, auto_recover_enabled, max_concurrent_workers)
+        VALUES (1, 1, 1, 2);
+        """
+    )
+
+
+def _sync_channel_pm_row(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    *,
+    current_step: int | None = None,
+    progress: int | None = None,
+    status: str | None = None,
+    has_error: int | None = None,
+    error_message: str | None = None,
+    status_detail: str | None = None,
+    elapsed: str | None = None,
+    reset_retries: bool = False,
+) -> None:
+    _ensure_pm_tables(conn)
+    now = time.time()
+    if not conn.execute("SELECT 1 FROM channel_processing_state WHERE channel_id = ?", (channel_id,)).fetchone():
+        init_pick = pick_random_layout_and_mode(channel_id, has_facecam=True)
+        conn.execute(
+            """
+            INSERT INTO channel_processing_state (channel_id, layout, publish_mode, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (channel_id, init_pick["layout"], init_pick["publish_mode"], now),
+        )
+    sets = ["updated_at = ?"]
+    vals: list = [now]
+    if current_step is not None:
+        sets.append("current_step = ?")
+        vals.append(max(1, min(5, int(current_step))))
+    if progress is not None:
+        sets.append("progress = ?")
+        vals.append(max(0, min(100, int(progress))))
+    if status is not None:
+        sets.append("status = ?")
+        vals.append(str(status))
+    if has_error is not None:
+        sets.append("has_error = ?")
+        vals.append(1 if has_error else 0)
+    if error_message is not None:
+        sets.append("error_message = ?")
+        vals.append(str(error_message)[:320])
+    if status_detail is not None:
+        sets.append("status_detail = ?")
+        vals.append(str(status_detail)[:320])
+    if elapsed is not None:
+        sets.append("elapsed = ?")
+        vals.append(str(elapsed))
+    if reset_retries:
+        sets.append("retry_count = 0")
+        sets.append("next_retry_at = 0")
+    vals.append(channel_id)
+    conn.execute(f"UPDATE channel_processing_state SET {', '.join(sets)} WHERE channel_id = ?", tuple(vals))
+
+
+def get_processing_settings(conn: sqlite3.Connection) -> dict:
+    _ensure_pm_tables(conn)
+    row = conn.execute("SELECT * FROM processing_settings WHERE id = 1").fetchone()
+    if not row:
+        return {"auto_retry_enabled": True, "auto_recover_enabled": True, "max_concurrent_workers": 2}
+    return {
+        "auto_retry_enabled": bool(row["auto_retry_enabled"]),
+        "auto_recover_enabled": bool(row["auto_recover_enabled"]),
+        "max_concurrent_workers": max(1, min(3, int(row["max_concurrent_workers"] or 2))),
+    }
+
+
+def update_processing_settings(
+    conn: sqlite3.Connection,
+    *,
+    auto_retry_enabled: bool | None = None,
+    auto_recover_enabled: bool | None = None,
+    max_concurrent_workers: int | None = None,
+) -> dict:
+    cur = get_processing_settings(conn)
+    new_retry = cur["auto_retry_enabled"] if auto_retry_enabled is None else bool(auto_retry_enabled)
+    new_rec = cur["auto_recover_enabled"] if auto_recover_enabled is None else bool(auto_recover_enabled)
+    new_workers = cur["max_concurrent_workers"] if max_concurrent_workers is None else max(1, min(3, int(max_concurrent_workers)))
+    conn.execute(
+        """
+        UPDATE processing_settings
+        SET auto_retry_enabled = ?, auto_recover_enabled = ?, max_concurrent_workers = ?
+        WHERE id = 1
+        """,
+        (1 if new_retry else 0, 1 if new_rec else 0, new_workers),
+    )
+    return get_processing_settings(conn)
+
+
+def compute_cache_dir_bytes(data_dir: Path) -> int:
+    cache_root = Path(data_dir) / "cache"
+    if not cache_root.exists():
+        return 0
+    total = 0
+    for p in cache_root.rglob("*"):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def list_channel_processing_rows(conn: sqlite3.Connection, data_dir: Path) -> dict:
+    _ensure_pm_tables(conn)
+    now = time.time()
+    ch_rows = conn.execute(
+        "SELECT id, name, handle, yt_channel_id FROM channels ORDER BY created ASC"
+    ).fetchall()
+    for ch in ch_rows:
+        conn.execute(
+            "INSERT OR IGNORE INTO channel_processing_state (channel_id, updated_at) VALUES (?, ?)",
+            (ch["id"], now),
+        )
+    conn.execute("DELETE FROM channel_processing_state WHERE channel_id NOT IN (SELECT id FROM channels)")
+
+    joined = conn.execute(
+        """
+        SELECT c.id, c.name, c.handle, c.yt_channel_id,
+               p.layout, p.publish_mode, p.current_step, p.progress,
+               p.status, p.has_error, p.error_message, p.status_detail,
+               p.elapsed, p.retry_count, p.max_retries, p.next_retry_at
+        FROM channels c
+        JOIN channel_processing_state p ON p.channel_id = c.id
+        ORDER BY c.created ASC
+        """
+    ).fetchall()
+
+    out = []
+    for r in joined:
+        out.append(
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "handle": r["handle"] or "",
+                "yt_channel_id": r["yt_channel_id"] or "",
+                "layout": r["layout"] or "splite50",
+                "publish_mode": r["publish_mode"] or "auto_usa_peak",
+                "current_step": int(r["current_step"] or 1),
+                "progress": int(r["progress"] or 0),
+                "status": r["status"] or "ready",
+                "has_error": bool(r["has_error"]),
+                "error_message": r["error_message"] or "",
+                "status_detail": r["status_detail"] or "",
+                "elapsed": r["elapsed"] or "0.0s",
+                "retry_count": int(r["retry_count"] or 0),
+                "max_retries": int(r["max_retries"] or MAX_CHANNEL_AUTO_RETRIES),
+                "next_retry_at": float(r["next_retry_at"] or 0.0),
+            }
+        )
+
+    return {
+        "ok": True,
+        "channels": out,
+        "settings": get_processing_settings(conn),
+        "cache_bytes": compute_cache_dir_bytes(data_dir),
+    }
+
+
+def update_channel_processing_prefs(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    *,
+    layout: str | None = None,
+    publish_mode: str | None = None,
+) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    conn.execute(
+        "INSERT OR IGNORE INTO channel_processing_state (channel_id, updated_at) VALUES (?, ?)",
+        (channel_id, time.time()),
+    )
+    if layout is not None:
+        if layout not in ("splite50", "Game big", "Cam bottom"):
+            raise AutomationRuleError("Layout must be one of: splite50, Game big, Cam bottom.")
+        conn.execute("UPDATE channel_processing_state SET layout = ?, updated_at = ? WHERE channel_id = ?", (layout, time.time(), channel_id))
+    if publish_mode is not None:
+        if publish_mode not in ("auto_usa_peak", "manual_review"):
+            raise AutomationRuleError("Publish mode must be 'auto_usa_peak' or 'manual_review'.")
+        conn.execute("UPDATE channel_processing_state SET publish_mode = ?, updated_at = ? WHERE channel_id = ?", (publish_mode, time.time(), channel_id))
+    return {"ok": True, "channel_id": channel_id}
+
+
+def pause_channel_processing(conn: sqlite3.Connection, channel_id: str) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id, name FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    get_channel_pause_gate(channel_id).clear()
+    _sync_channel_pm_row(
+        conn,
+        channel_id,
+        status="paused",
+        status_detail=f"Paused {ch['name']} by user",
+    )
+    return {"ok": True, "channel_id": channel_id, "status": "paused", "message": f"Paused {ch['name']}."}
+
+
+def resume_channel_processing(conn: sqlite3.Connection, channel_id: str) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id, name FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    get_channel_pause_gate(channel_id).set()
+    row = conn.execute("SELECT progress FROM channel_processing_state WHERE channel_id = ?", (channel_id,)).fetchone()
+    cur_pct = int(row["progress"] or 0) if row else 0
+    next_status = "running" if cur_pct > 0 else "ready"
+    _sync_channel_pm_row(
+        conn,
+        channel_id,
+        status=next_status,
+        has_error=0,
+        error_message="",
+        status_detail=f"Resumed {ch['name']}",
+    )
+    return {"ok": True, "channel_id": channel_id, "status": next_status, "message": f"Resumed {ch['name']}."}
+
+
+def report_channel_step_failure(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    step: int,
+    error_message: str,
+    *,
+    now_ts: float | None = None,
+) -> dict:
+    _ensure_pm_tables(conn)
+    now = float(now_ts if now_ts is not None else time.time())
+    settings = get_processing_settings(conn)
+    if not conn.execute("SELECT 1 FROM channel_processing_state WHERE channel_id = ?", (channel_id,)).fetchone():
+        init_pick = pick_random_layout_and_mode(channel_id, has_facecam=True)
+        conn.execute(
+            """
+            INSERT INTO channel_processing_state (channel_id, layout, publish_mode, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (channel_id, init_pick["layout"], init_pick["publish_mode"], now),
+        )
+    row = conn.execute(
+        "SELECT retry_count, max_retries FROM channel_processing_state WHERE channel_id = ?",
+        (channel_id,),
+    ).fetchone()
+    cur_retries = int(row["retry_count"] or 0) if row else 0
+    max_retries = int(row["max_retries"] or MAX_CHANNEL_AUTO_RETRIES) if row else MAX_CHANNEL_AUTO_RETRIES
+    safe_step = max(1, min(5, int(step or 1)))
+    clean_err = (error_message or "Step failed").strip()[:320]
+
+    if settings["auto_retry_enabled"] and cur_retries < max_retries:
+        attempt = cur_retries + 1
+        backoff_sec = min(60, 5 * attempt)
+        next_at = now + backoff_sec
+        conn.execute(
+            """
+            UPDATE channel_processing_state
+            SET current_step = ?, status = 'retrying', has_error = 1,
+                error_message = ?, status_detail = ?, retry_count = ?,
+                next_retry_at = ?, updated_at = ?
+            WHERE channel_id = ?
+            """,
+            (
+                safe_step,
+                clean_err,
+                f"Auto-retry {attempt}/{max_retries} scheduled in {backoff_sec}s at Point 0{safe_step}",
+                attempt,
+                next_at,
+                now,
+                channel_id,
+            ),
+        )
+        return {
+            "retrying": True,
+            "attempt": attempt,
+            "max_retries": max_retries,
+            "next_retry_at": next_at,
+            "step": safe_step,
+        }
+
+    conn.execute(
+        """
+        UPDATE channel_processing_state
+        SET current_step = ?, status = 'error', has_error = 1,
+            error_message = ?, status_detail = ?, next_retry_at = 0, updated_at = ?
+        WHERE channel_id = ?
+        """,
+        (
+            safe_step,
+            clean_err,
+            f"Stopped after {cur_retries}/{max_retries} retries at Point 0{safe_step}",
+            now,
+            channel_id,
+        ),
+    )
+    return {
+        "retrying": False,
+        "attempt": cur_retries,
+        "max_retries": max_retries,
+        "step": safe_step,
+    }
+
+
+def prepare_channel_manual_retry(conn: sqlite3.Connection, channel_id: str) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id, name FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    get_channel_pause_gate(channel_id).set()
+    row = conn.execute("SELECT current_step FROM channel_processing_state WHERE channel_id = ?", (channel_id,)).fetchone()
+    step = int(row["current_step"] or 1) if row else 1
+    conn.execute(
+        """
+        UPDATE channel_processing_state
+        SET status = 'queued', has_error = 0, error_message = '',
+            status_detail = ?, retry_count = 0, next_retry_at = 0, updated_at = ?
+        WHERE channel_id = ?
+        """,
+        (f"Manual retry queued from Point 0{step}", time.time(), channel_id),
+    )
+    return {"ok": True, "channel_id": channel_id, "step": step, "message": f"Retrying {ch['name']} from Point 0{step} (0/10)."}
+
+
+def pop_due_channel_retries(conn: sqlite3.Connection, *, now_ts: float | None = None) -> list[tuple[str, int]]:
+    _ensure_pm_tables(conn)
+    settings = get_processing_settings(conn)
+    if not settings["auto_retry_enabled"]:
+        return []
+    now = float(now_ts if now_ts is not None else time.time())
+    rows = conn.execute(
+        """
+        SELECT channel_id, current_step
+        FROM channel_processing_state
+        WHERE status = 'retrying'
+          AND retry_count <= max_retries
+          AND next_retry_at > 0
+          AND next_retry_at <= ?
+        """,
+        (now,),
+    ).fetchall()
+    due: list[tuple[str, int]] = []
+    for r in rows:
+        cid = str(r["channel_id"])
+        if not get_channel_pause_gate(cid).is_set():
+            continue
+        step = int(r["current_step"] or 1)
+        conn.execute(
+            """
+            UPDATE channel_processing_state
+            SET status = 'running', has_error = 0, next_retry_at = 0, updated_at = ?
+            WHERE channel_id = ?
+            """,
+            (now, cid),
+        )
+        due.append((cid, step))
+    return due
+
+
+def clear_channel_cache_storage(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    channel_id: str,
+    mode: str = "safe",
+) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id, name FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    clean_mode = "full" if str(mode).lower() == "full" else "safe"
+    ch_cache = Path(data_dir) / "cache" / channel_id
+    removed = 0
+    if ch_cache.exists():
+        if clean_mode == "full":
+            shutil.rmtree(ch_cache, ignore_errors=True)
+            ch_cache.mkdir(parents=True, exist_ok=True)
+            removed = 1
+        else:
+            for p in list(ch_cache.rglob("*")):
+                if p.is_file() and p.suffix.lower() in {".tmp", ".part", ".ytdl", ".lock"}:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+
+    get_channel_pause_gate(channel_id).set()
+    if clean_mode == "full":
+        _sync_channel_pm_row(
+            conn,
+            channel_id,
+            current_step=1,
+            progress=0,
+            status="ready",
+            has_error=0,
+            error_message="",
+            status_detail="Full cache cleared & reset to Point 01 (0%)",
+            elapsed="0.0s",
+            reset_retries=True,
+        )
+    else:
+        _sync_channel_pm_row(
+            conn,
+            channel_id,
+            has_error=0,
+            error_message="",
+            status_detail=f"Safe temp cache cleared ({removed} temp file(s))",
+        )
+    return {
+        "ok": True,
+        "mode": clean_mode,
+        "removed": removed,
+        "message": f"Cleared {clean_mode} cache for {ch['name']}.",
+    }
+
+
+def master_clear_cache_storage(conn: sqlite3.Connection, data_dir: Path) -> dict:
+    _ensure_pm_tables(conn)
+    now = time.time()
+    active_ids = {
+        str(r["channel_id"])
+        for r in conn.execute(
+            "SELECT channel_id FROM channel_processing_state WHERE status IN ('running', 'retrying') AND has_error = 0"
+        ).fetchall()
+    }
+    conn.execute(
+        """
+        UPDATE channel_processing_state
+        SET status = 'ready', progress = 0, current_step = 1,
+            has_error = 0, error_message = '', status_detail = 'Reset by Master Clear Cache',
+            elapsed = '0.0s', retry_count = 0, next_retry_at = 0, updated_at = ?
+        WHERE status = 'error' OR (status = 'running' AND (? - updated_at) > 600)
+        """,
+        (now, now),
+    )
+
+    removed = 0
+    cache_root = Path(data_dir) / "cache"
+    if cache_root.exists():
+        for entry in list(cache_root.iterdir()):
+            if entry.is_dir() and entry.name not in active_ids:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+            elif entry.is_file() and entry.suffix.lower() in {".tmp", ".part", ".ytdl", ".lock"}:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        for tmp_f in list(cache_root.rglob("*")):
+            if tmp_f.is_file() and tmp_f.suffix.lower() in {".tmp", ".part", ".ytdl", ".lock"}:
+                tmp_f.unlink(missing_ok=True)
+                removed += 1
+
+    return {
+        "ok": True,
+        "removed": removed,
+        "message": f"Master Clear Cache complete: removed {removed} unused/stuck item(s) and reset stalled rows.",
+    }
+
+
+def recover_interrupted_channel_processing(conn: sqlite3.Connection) -> list[str]:
+    _ensure_pm_tables(conn)
+    settings = get_processing_settings(conn)
+    if not settings["auto_recover_enabled"]:
+        return []
+    rows = conn.execute(
+        "SELECT channel_id, current_step FROM channel_processing_state WHERE status IN ('running', 'queued')"
+    ).fetchall()
+    recovered = []
+    now = time.time()
+    for r in rows:
+        cid = str(r["channel_id"])
+        step = int(r["current_step"] or 1)
+        conn.execute(
+            """
+            UPDATE channel_processing_state
+            SET status = 'retrying', retry_count = 1, next_retry_at = ?,
+                status_detail = ?, updated_at = ?
+            WHERE channel_id = ?
+            """,
+            (now + 3, f"Recovered after shutdown; resuming at Point 0{step}", now, cid),
+        )
+        recovered.append(cid)
+    return recovered
+
+
+# ---------------------------------------------------------------------------
+# 9. Non-Repeating Layout & Mode Randomizer + Full-Screen No-Facecam Routing
+# ---------------------------------------------------------------------------
+
+MONITOR_LAYOUT_CHOICES = ("splite50", "Game big", "Cam bottom", "full_screen")
+PUBLISH_MODE_CHOICES = ("auto_usa_peak", "manual_review")
+_LAST_PICKED_LAYOUT: dict[str, str] = {}
+_LAST_PICKED_MODE: dict[str, str] = {}
+
+
+def _pick_non_repeating(key: str, choices: tuple[str, ...], cache: dict[str, str], rng: random.Random | None = None) -> str:
+    pool = list(choices)
+    if not pool:
+        return ""
+    prev = cache.get(key)
+    candidates = [c for c in pool if c != prev] or pool
+    chosen = (rng or random).choice(candidates)
+    cache[key] = chosen
+    return chosen
+
+
+def pick_random_layout_and_mode(
+    channel_id: str,
+    *,
+    has_facecam: bool = True,
+    seed: int | float | str | None = None,
+) -> dict:
+    """
+    Randomly chooses layout and publish mode per clip/run without repeating the immediately
+    previous selection. If no streamer facecam is detected (has_facecam=False), automatically
+    routes to 'full_screen'.
+    """
+    rng = random.Random(seed) if seed is not None else random
+    mode = _pick_non_repeating(f"mode:{channel_id}", PUBLISH_MODE_CHOICES, _LAST_PICKED_MODE, rng=rng)
+    if not has_facecam:
+        layout = "full_screen"
+        _LAST_PICKED_LAYOUT[f"layout:{channel_id}"] = layout
+    else:
+        layout = _pick_non_repeating(f"layout:{channel_id}", MONITOR_LAYOUT_CHOICES, _LAST_PICKED_LAYOUT, rng=rng)
+    return {"layout": layout, "publish_mode": mode, "has_facecam": bool(has_facecam)}
+
+
+def randomize_channel_processing_prefs(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    *,
+    has_facecam: bool = True,
+    seed: int | float | str | None = None,
+) -> dict:
+    _ensure_pm_tables(conn)
+    ch = conn.execute("SELECT id, name FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    if not ch:
+        raise KeyError(f"Channel '{channel_id}' not found.")
+    picked = pick_random_layout_and_mode(channel_id, has_facecam=has_facecam, seed=seed)
+    now = time.time()
+    if not conn.execute("SELECT 1 FROM channel_processing_state WHERE channel_id = ?", (channel_id,)).fetchone():
+        init_pick = pick_random_layout_and_mode(channel_id, has_facecam=True)
+        conn.execute(
+            """
+            INSERT INTO channel_processing_state (channel_id, layout, publish_mode, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (channel_id, init_pick["layout"], init_pick["publish_mode"], now),
+        )
+    conn.execute(
+        """
+        UPDATE channel_processing_state
+        SET layout = ?, publish_mode = ?, updated_at = ?
+        WHERE channel_id = ?
+        """,
+        (picked["layout"], picked["publish_mode"], now, channel_id),
+    )
+    return {
+        "ok": True,
+        "channel_id": channel_id,
+        "layout": picked["layout"],
+        "publish_mode": picked["publish_mode"],
+        "has_facecam": picked["has_facecam"],
+        "message": f"Randomized {ch['name']} -> {picked['layout']} · {picked['publish_mode']}",
     }

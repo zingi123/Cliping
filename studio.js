@@ -166,9 +166,6 @@ function renderLiveTracker(st){
     runBtn.disabled=!!st.active;
     runBtn.textContent=st.active?`⚡ Running (${pct}%)...`:'▶ Run & Track Pipeline';
   }
-  if(Array.isArray(st.rows)){
-    renderProcessingRowsTable(st.rows);
-  }
 }
 
 function stopLiveTrackerPolling(){
@@ -239,14 +236,9 @@ async function runOverviewTrackedPipeline(){
   startLiveTrackerPolling();
   try{
     const res=await api(`/channels/${targetCh.id}/play`,{method:'POST',body:JSON.stringify({link_count:1})});
-    if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
     await syncLivePipelineStatus();
-    if(res.async){
-      toast(`Started clipping ${targetCh.name} in background — watching live progress...`);
-    }else{
-      await loadAll();
-      toast(`Completed! ${res.total_videos_created || 0} videos stored in Drive.`);
-    }
+    await loadAll();
+    toast(`Completed! ${res.total_videos_created} videos stored in Drive.`);
   }catch(err){
     stopLiveTrackerPolling();
     await syncLivePipelineStatus();
@@ -260,7 +252,6 @@ function renderOverview(){
   if($('metric-pools')) $('metric-pools').textContent=apiPools.length;
   $('metric-drive').textContent=driveStatus.connected?'Connected':'Off';
   renderOverviewIdolWatchers();
-  api('/pipeline/rows').then(d => { if(d && Array.isArray(d.rows)) renderProcessingRowsTable(d.rows); }).catch(()=>{});
   const portfolioHtml = channels.length ? `
     <div style="overflow-x:auto;margin-bottom:14px;border:1px solid #252d43;border-radius:10px;background:#0e1422">
       <table style="width:100%;border-collapse:collapse;font-size:12px">
@@ -292,6 +283,7 @@ function renderOverview(){
   $('overview-channels').innerHTML=channels.length?(portfolioHtml + channels.slice(0,6).map(channelCard).join('')):'<div class="empty">No channels yet. Click "+ Add YouTube channel" and "🎮 ＋ Add Idol Streamer" to start.</div>';
   bindOpen();
   renderLiveTracker(liveState);
+  if(typeof window.refreshProcessingMonitor==='function') window.refreshProcessingMonitor();
 }
 
 function renderChannels(){
@@ -473,14 +465,9 @@ function openChannelPlayModal(ch){
       renderLiveTracker({active:true,progress_percent:5,current_point:1,point_label:'Point 01 · Watch Idol / Discover Source',elapsed_seconds:0,stage:'discovering',channel_name:ch.name,status_message:`Point 01: Starting ${count} link(s) for ${ch.name}...`,stage_timings:{}});
       startLiveTrackerPolling();
       const res=await api(`/channels/${ch.id}/play`,{method:'POST',body:JSON.stringify({link_count:count})});
-      if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
       await syncLivePipelineStatus();
-      if(res.async){
-        toast(`Started clipping ${ch.name} (${count} link(s)) — watch live loading % in the Processing Table!`);
-      }else{
-        await loadAll();
-        toast(`Success! ${res.total_videos_created || 0} real videos uploaded to Google Drive.`);
-      }
+      await loadAll();
+      toast(`Success! ${res.total_videos_created} real videos uploaded to Google Drive.`);
     }catch(err){toast(err.message)}
   };
 }
@@ -517,15 +504,8 @@ function openMasterPlayModal(){
     toast('Master Play running across channels...');
     try{
       const res=await api('/master-play',{method:'POST',body:JSON.stringify({link_count:count,run_all:runAll,channel_ids:selected})});
-      if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
-      startLiveTrackerPolling();
-      await syncLivePipelineStatus();
-      if(res.async){
-        toast(`Master Play started for ${res.queued_channels || selected.length} channel(s) — watch live loading in Processing Table!`);
-      }else{
-        await loadAll();
-        toast(`Master Play done: ${res.total_videos_created || 0} videos uploaded to Google Drive!`);
-      }
+      await loadAll();
+      toast(`Master Play done: ${res.total_videos_created} videos uploaded to Google Drive!`);
     }catch(err){toast(err.message)}
   };
 }
@@ -1113,582 +1093,391 @@ if($('btn-toggle-step-timings')) $('btn-toggle-step-timings').onclick=()=>$('tra
 async function init(){try{await loadAll();await syncLivePipelineStatus();renderOverview()}catch(e){toast(e.message)}}init();
 
 
-async function handleClearProcessingCache(btn){
-  const orig = btn ? btn.textContent : '';
-  if(btn){ btn.disabled = true; btn.textContent = '🧹 Clearing...'; }
-  try{
-    const res = await api('/cache/clear', {method:'POST'});
-    stopLiveTrackerPolling();
-    liveServerOffsetSec = 0;
-    liveClientStartMs = Date.now();
-    renderLiveTracker({
-      active: false,
-      progress_percent: 0,
-      current_point: 0,
-      point_label: 'Point 00 / 05 · Ready',
-      elapsed_seconds: 0,
-      stage_timings: {},
-      stage: 'idle',
-      status_message: `Cleared ${res.removed_files || 0} temp file(s) (${res.freed_mb || 0} MB) & ${res.cleared_jobs || 0} stuck job(s). Completed videos preserved.`
+/* ===== Channel Processing Monitor Controller (Auto-Sync + Max-10 Retry) ===== */
+(function initChannelProcessingMonitor() {
+  const STEPS = [
+    { num: 1, label: "01 Watch Idol" },
+    { num: 2, label: "02 Trio Clip" },
+    { num: 3, label: "03 Drive 1-7" },
+    { num: 4, label: "04 USA Publish" },
+    { num: 5, label: "05 Cleanup" },
+  ];
+
+  const pmState = {
+    rows: [],
+    selectedId: null,
+    expandedId: null,
+    filter: "all",
+    settings: { auto_retry_enabled: true, auto_recover_enabled: true, max_concurrent_workers: 2 },
+    cacheBytes: 0,
+  };
+
+  function esc(v) {
+    return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function formatBytes(b) {
+    const n = Number(b) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return Math.round(n / 1024) + " KB";
+    return "0 MB";
+  }
+
+  function renderSteps(step, status) {
+    const cur = Number(step) || 1;
+    const paused = String(status || "").toLowerCase() === "paused";
+    return STEPS.map((s, i) => {
+      let cls = "pm-step-chip";
+      if (s.num < cur) cls += " is-done";
+      else if (s.num === cur) cls += paused ? " is-paused" : " is-active";
+      return `<span class="${cls}">${s.label}</span>${i < STEPS.length - 1 ? '<span class="pm-step-arrow">→</span>' : ""}`;
+    }).join("");
+  }
+
+  function syncToolbar() {
+    const sel = pmState.rows.find((r) => String(r.id) === String(pmState.selectedId));
+    const lbl = document.getElementById("pmSelectedLabel");
+    if (lbl) {
+      if (sel) {
+        const idx = pmState.rows.indexOf(sel) + 1;
+        lbl.textContent = `Selected: #${String(idx).padStart(2, "0")} ${sel.name}`;
+        lbl.classList.add("has-selection");
+      } else {
+        lbl.textContent = "Selected: Click a channel row";
+        lbl.classList.remove("has-selection");
+      }
+    }
+    ["btnChannelRunNow", "btnChannelPause", "btnChannelResume", "btnChannelRetry", "btnChannelClearCache"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !sel;
     });
-    if(typeof toast === 'function') toast(`Cache cleared (${res.removed_files || 0} temp files, ${res.freed_mb || 0} MB) — finished clips kept!`);
-    if(typeof loadAll === 'function') await loadAll();
-  }catch(e){
-    if(typeof toast === 'function') toast('Clear cache failed: ' + (e.message || e), true);
-  }finally{
-    if(btn){ btn.disabled = false; btn.textContent = orig || '🧹 Clear Cache'; }
-  }
-}
-['btn-top-clear-cache','btn-tracker-clear-cache'].forEach(id=>{
-  const el = $(id);
-  if(el) el.addEventListener('click', ()=>handleClearProcessingCache(el));
-});
-
-
-const selectedProcChannelIds = new Set();
-
-function getSelectedProcChannels(){
-  return Array.from(selectedProcChannelIds);
-}
-
-function renderProcessingRowsTable(rows){
-  const tbody = $('processing-channels-tbody');
-  if(!tbody) return;
-  const list = Array.isArray(rows) ? rows : [];
-  if(!list.length){
-    tbody.innerHTML = '<tr><td colspan="6" class="muted-text" style="text-align:center;padding:12px">No channels yet — add a YouTube channel to see its live processing row here.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = list.map(r => {
-    const cid = String(r.channel_id || '');
-    const checked = selectedProcChannelIds.has(cid) ? 'checked' : '';
-    const rowClasses = [selectedProcChannelIds.has(cid) ? 'is-selected' : '', r.active ? 'is-loading' : ''].filter(Boolean).join(' ');
-    const pct = Math.max(0, Math.min(100, Number(r.progress_percent || 0)));
-    const ptLabel = esc(r.point_label || 'Point 00 · Ready');
-    const secStr = Number(r.elapsed_seconds || 0).toFixed(1) + 's';
-    const stgBadge = r.paused
-      ? '<span class="tag" style="background:rgba(245,158,11,.15);color:#fbbf24;border-color:#f59e0b55">⏸ Paused</span>'
-      : (r.active
-          ? `<span class="tag" style="display:inline-flex;align-items:center;gap:5px;background:rgba(34,211,238,.16);color:#55d8ed;border-color:#22d3ee66"><i class="proc-spinner"></i> Loading ${pct}% · ${secStr}</span>`
-          : (r.stage === 'completed'
-              ? '<span class="tag" style="background:rgba(86,214,160,.15);color:#56d6a0;border-color:#56d6a055">✓ Stored</span>'
-              : (r.stage === 'failed'
-                  ? '<span class="tag" style="background:rgba(239,68,68,.15);color:#f87171;border-color:#ef444455">⚠ Failed</span>'
-                  : '<span class="tag muted">Stored · Ready</span>')));
-    return `<tr class="${rowClasses}" data-proc-cid="${esc(cid)}">
-      <td style="text-align:center"><input type="checkbox" class="proc-row-check" data-cid="${esc(cid)}" ${checked}></td>
-      <td><b>${Number(r.no || 0)}</b></td>
-      <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${r.active ? '<i class="proc-spinner"></i>' : ''}<b>${esc(r.channel_name || cid)}</b>${stgBadge}</div><small class="muted-text" style="display:block;font-size:11px">${esc(r.status_message || 'Stored in processing list')}</small></td>
-      <td><span class="tracker-point-badge" style="font-size:11px;padding:3px 8px">${ptLabel}</span></td>
-      <td>
-        <div class="proc-pct-cell">
-          <div class="proc-mini-bar"><div class="proc-mini-fill" style="width:${pct}%"></div></div>
-          <b style="min-width:42px;text-align:right;color:#55d8ed">${r.active ? '⟳ ' : ''}${pct}%</b>
-        </div>
-      </td>
-      <td style="text-align:right">
-        <div class="proc-row-btns">
-          <button type="button" class="is-pause" data-row-act="pause" data-cid="${esc(cid)}" title="Pause this channel">⏸ Pause</button>
-          <button type="button" class="is-resume" data-row-act="resume" data-cid="${esc(cid)}" title="Resume / Run this channel">▶ Resume</button>
-          <button type="button" class="is-clear" data-row-act="clear" data-cid="${esc(cid)}" title="Clear temp cache for this channel only">🧹 Clear</button>
-        </div>
-      </td>
-    </tr>`;
-  }).join('');
-
-  const selAll = $('proc-select-all');
-  if(selAll){
-    selAll.checked = list.length > 0 && list.every(r => selectedProcChannelIds.has(String(r.channel_id)));
+    const retryBtn = document.getElementById("btnToggleAutoRetry");
+    const retryLbl = document.getElementById("autoRetryLabel");
+    if (retryBtn && retryLbl) {
+      retryBtn.classList.toggle("is-on", !!pmState.settings.auto_retry_enabled);
+      retryLbl.textContent = pmState.settings.auto_retry_enabled ? "Auto-Retry: ON (Max 10)" : "Auto-Retry: OFF";
+    }
+    const recBtn = document.getElementById("btnToggleAutoRecover");
+    const recLbl = document.getElementById("autoRecoverLabel");
+    if (recBtn && recLbl) {
+      recBtn.classList.toggle("is-on", !!pmState.settings.auto_recover_enabled);
+      recLbl.textContent = pmState.settings.auto_recover_enabled ? "Auto-Recover: ON" : "Auto-Recover: OFF";
+    }
+    const slotsEl = document.getElementById("pmWorkerSlots");
+    if (slotsEl) slotsEl.value = String(pmState.settings.max_concurrent_workers || 2);
+    const mcLbl = document.getElementById("masterClearLabel");
+    if (mcLbl) mcLbl.textContent = `Master Clear Cache (${formatBytes(pmState.cacheBytes)})`;
   }
 
-  tbody.querySelectorAll('.proc-row-check').forEach(cb => {
-    cb.addEventListener('change', () => {
-      const cid = cb.dataset.cid;
-      if(cb.checked) selectedProcChannelIds.add(cid);
-      else selectedProcChannelIds.delete(cid);
-      const tr = cb.closest('tr');
-      if(tr) tr.classList.toggle('is-selected', cb.checked);
-      if(selAll) selAll.checked = list.length > 0 && list.every(r => selectedProcChannelIds.has(String(r.channel_id)));
+  function renderProcessingTable() {
+    const tbody = document.getElementById("channelProcessingBody");
+    if (!tbody) return;
+
+    const cntBadge = document.getElementById("pmChannelCount");
+    if (cntBadge) cntBadge.textContent = `${pmState.rows.length} Channel${pmState.rows.length === 1 ? "" : "s"}`;
+
+    const counts = { all: pmState.rows.length, running: 0, paused: 0, error: 0 };
+    pmState.rows.forEach((r) => {
+      if (r.has_error || r.status === "error" || r.status === "retrying") counts.error++;
+      else if (r.status === "paused") counts.paused++;
+      else if (r.status === "running" || r.status === "queued") counts.running++;
     });
-  });
-
-  tbody.querySelectorAll('button[data-row-act]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const act = btn.dataset.rowAct;
-      const cid = btn.dataset.cid;
-      if(!cid) return;
-      if(act === 'pause') await pauseChannelsList([cid], btn);
-      else if(act === 'resume') await resumeChannelsList([cid], btn);
-      else if(act === 'clear') await clearSelectedChannelsList([cid], btn);
+    Object.entries(counts).forEach(([k, v]) => {
+      const el = document.getElementById(`cnt-${k}`);
+      if (el) el.textContent = String(v);
     });
-  });
-}
 
-async function pauseChannelsList(cids, btn){
-  if(!cids || !cids.length){ toast('Select at least one channel in the list first!', true); return; }
-  const orig = btn ? btn.textContent : '';
-  if(btn){ btn.disabled = true; btn.textContent = '⏸ Pausing...'; }
-  try{
-    const res = await api('/pipeline/pause-selected', {method:'POST', body:JSON.stringify({channel_ids: cids})});
-    if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
-    await syncLivePipelineStatus();
-    toast(`Paused ${res.paused_count || 0} active job(s) for selected channel(s).`);
-  }catch(e){
-    toast('Pause failed: ' + (e.message || e), true);
-  }finally{
-    if(btn){ btn.disabled = false; btn.textContent = orig; }
-  }
-}
-
-async function resumeChannelsList(cids, btn){
-  if(!cids || !cids.length){ toast('Select at least one channel in the list first!', true); return; }
-  const orig = btn ? btn.textContent : '';
-  if(btn){ btn.disabled = true; btn.textContent = '▶ Resuming...'; }
-  startLiveTrackerPolling();
-  try{
-    const res = await api('/pipeline/resume-selected', {method:'POST', body:JSON.stringify({channel_ids: cids, link_count: 1})});
-    if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
-    await syncLivePipelineStatus();
-    if(typeof loadAll === 'function') await loadAll();
-    if(res.errors && res.errors.length){
-      toast('Resume error: ' + res.errors[0].error, true);
-    }else{
-      toast(`Resumed ${res.resumed_count || 0} channel(s) — loading in Processing Table!`);
+    if (!pmState.rows.length) {
+      pmState.selectedId = null;
+      syncToolbar();
+      tbody.innerHTML = `<tr class="pm-empty-row"><td colspan="7">No YouTube channels added yet. Click <strong>+ Add YouTube channel</strong> above to automatically populate this table.</td></tr>`;
+      return;
     }
-  }catch(e){
-    toast('Resume failed: ' + (e.message || e), true);
-  }finally{
-    if(btn){ btn.disabled = false; btn.textContent = orig; }
-  }
-}
 
-async function clearSelectedChannelsList(cids, btn){
-  if(!cids || !cids.length){ toast('Select at least one channel in the list first!', true); return; }
-  const orig = btn ? btn.textContent : '';
-  if(btn){ btn.disabled = true; btn.textContent = '🧹 Clearing...'; }
-  try{
-    const res = await api('/cache/clear-selected', {method:'POST', body:JSON.stringify({channel_ids: cids})});
-    if(Array.isArray(res.rows)) renderProcessingRowsTable(res.rows);
-    await syncLivePipelineStatus();
-    toast(`Cleared ${res.removed_files || 0} temp file(s) (${res.freed_mb || 0} MB) for selected channel(s) — finished clips kept!`);
-  }catch(e){
-    toast('Clear selected cache failed: ' + (e.message || e), true);
-  }finally{
-    if(btn){ btn.disabled = false; btn.textContent = orig; }
-  }
-}
+    if (!pmState.selectedId || !pmState.rows.some((r) => String(r.id) === String(pmState.selectedId))) {
+      pmState.selectedId = String(pmState.rows[0].id);
+    }
 
-const selAllBox = $('proc-select-all');
-if(selAllBox){
-  selAllBox.addEventListener('change', () => {
-    document.querySelectorAll('#processing-channels-tbody .proc-row-check').forEach(cb => {
-      cb.checked = selAllBox.checked;
-      const cid = cb.dataset.cid;
-      if(selAllBox.checked) selectedProcChannelIds.add(cid);
-      else selectedProcChannelIds.delete(cid);
-      const tr = cb.closest('tr');
-      if(tr) tr.classList.toggle('is-selected', selAllBox.checked);
+    const filtered = pmState.rows.filter((r) => {
+      if (pmState.filter === "running") return r.status === "running" || r.status === "queued";
+      if (pmState.filter === "paused") return r.status === "paused";
+      if (pmState.filter === "error") return Boolean(r.has_error || r.status === "error" || r.status === "retrying");
+      return true;
     });
-  });
-}
-if($('btn-pause-selected')) $('btn-pause-selected').addEventListener('click', () => pauseChannelsList(getSelectedProcChannels(), $('btn-pause-selected')));
-if($('btn-resume-selected')) $('btn-resume-selected').addEventListener('click', () => resumeChannelsList(getSelectedProcChannels(), $('btn-resume-selected')));
-if($('btn-clear-selected-cache')) $('btn-clear-selected-cache').addEventListener('click', () => clearSelectedChannelsList(getSelectedProcChannels(), $('btn-clear-selected-cache')));
 
+    const nowSec = Math.floor(Date.now() / 1000);
 
-let latestUpdateInfo = null;
-let updateDismissedVersion = '';
+    tbody.innerHTML = filtered
+      .map((ch) => {
+        const globalIdx = pmState.rows.indexOf(ch) + 1;
+        const rowNo = String(globalIdx).padStart(2, "0");
+        const isSelected = String(ch.id) === String(pmState.selectedId);
+        const isExpanded = String(ch.id) === String(pmState.expandedId);
+        const pct = Math.max(0, Math.min(100, Number(ch.progress) || 0));
+        const retries = Number(ch.retry_count) || 0;
+        const maxRetries = Number(ch.max_retries) || 10;
+        const waitSec = Math.max(0, Math.ceil((Number(ch.next_retry_at) || 0) - nowSec));
 
-function renderAppVersionAndUpdateUI(verInfo, checkRes){
-  const curV = (verInfo && verInfo.version) || (checkRes && checkRes.current_version) || '1.0.0';
-  if($('sidebar-app-version')) $('sidebar-app-version').textContent = 'v' + curV;
-  if($('settings-current-version')) $('settings-current-version').textContent = 'Installed: v' + curV;
-  if(verInfo){
-    if($('upd-github-repo') && !document.activeElement?.isSameNode($('upd-github-repo'))){
-      $('upd-github-repo').value = verInfo.github_repo || '';
-    }
-    if($('upd-manifest-url') && !document.activeElement?.isSameNode($('upd-manifest-url'))){
-      $('upd-manifest-url').value = verInfo.update_manifest_url || '';
+        const isRetrying = ch.status === "retrying" && retries <= maxRetries;
+        const isFailed = Boolean(ch.has_error) && !isRetrying;
+
+        let dotCls = "pm-dot-green";
+        let statusText = "Ready";
+        let retryBadge = "";
+
+        if (isRetrying) {
+          dotCls = "pm-dot-amber";
+          statusText = waitSec > 0 ? `Retry in ${waitSec}s` : "Retrying...";
+          retryBadge = `<span class="pm-retry-pill">${retries}/${maxRetries}</span>`;
+        } else if (isFailed) {
+          dotCls = "pm-dot-red";
+          statusText = retries >= maxRetries ? "Failed (Max)" : "Error";
+          if (retries > 0) retryBadge = `<span class="pm-retry-pill is-maxed">${retries}/${maxRetries}</span>`;
+        } else if (ch.status === "paused") {
+          dotCls = "pm-dot-amber";
+          statusText = "Paused";
+        } else if (ch.status === "queued") {
+          dotCls = "pm-dot-amber";
+          statusText = "Queued";
+        } else if (ch.status === "running") {
+          dotCls = "pm-dot-green";
+          statusText = "Processing";
+          if (retries > 0) retryBadge = `<span class="pm-retry-pill">Try ${retries}/${maxRetries}</span>`;
+        }
+
+        const mainRow = `
+          <tr class="pm-row ${isSelected ? "is-selected" : ""}" data-cid="${esc(ch.id)}">
+            <td class="pm-no-cell">${rowNo}</td>
+            <td>
+              <span class="pm-channel-name">${esc(ch.name)}</span>
+              <span class="pm-channel-meta">${esc(ch.handle || ch.yt_channel_id || "Dashboard Channel")}</span>
+            </td>
+            <td class="pm-inline-prefs" onclick="event.stopPropagation()">
+              <select class="pm-row-select" data-pref="layout" data-cid="${esc(ch.id)}">
+                <option value="splite50" ${ch.layout === "splite50" ? "selected" : ""}>splite50</option>
+                <option value="Game big" ${ch.layout === "Game big" ? "selected" : ""}>Game big</option>
+                <option value="Cam bottom" ${ch.layout === "Cam bottom" ? "selected" : ""}>Cam bottom</option>
+              </select>
+              <select class="pm-row-select" data-pref="publish_mode" data-cid="${esc(ch.id)}">
+                <option value="auto_usa_peak" ${ch.publish_mode === "auto_usa_peak" ? "selected" : ""}>Auto USA Peak</option>
+                <option value="manual_review" ${ch.publish_mode === "manual_review" ? "selected" : ""}>Manual Review</option>
+              </select>
+            </td>
+            <td><div class="pm-flow-steps">${renderSteps(ch.current_step, ch.status)}</div></td>
+            <td class="pm-progress-wrap">
+              <div class="pm-progress-top">
+                <span class="pm-progress-pct">${pct}%</span>
+                <span class="pm-progress-time">${esc(ch.elapsed || "0.0s")}</span>
+              </div>
+              <div class="pm-progress-track"><div class="pm-progress-fill" style="width:${pct}%"></div></div>
+            </td>
+            <td>
+              <div class="pm-status-badge" title="${esc(ch.error_message || "Healthy - No errors")}">
+                <span class="pm-dot ${dotCls}"></span>
+                <span>${statusText}</span>
+                ${retryBadge}
+              </div>
+              ${(isRetrying || isFailed) && ch.error_message ? `<span class="pm-error-hint">${esc(ch.error_message)}</span>` : ""}
+            </td>
+            <td>
+              <button type="button" class="pm-btn pm-toggle-pill" data-expand-cid="${esc(ch.id)}" onclick="event.stopPropagation()">${isExpanded ? "▴" : "▾"}</button>
+            </td>
+          </tr>`;
+
+        const drawerRow = isExpanded
+          ? `<tr class="pm-drawer-row"><td colspan="7"><div class="pm-drawer-grid">
+              <div><strong>Channel ID:</strong> ${esc(ch.id)}</div>
+              <div><strong>Active Step:</strong> Point 0${ch.current_step || 1} / 05</div>
+              <div><strong>Auto-Retry Count:</strong> ${retries} / ${maxRetries}</div>
+              <div><strong>Last Detail:</strong> ${esc(ch.status_detail || ch.error_message || "Ready for automation")}</div>
+            </div></td></tr>`
+          : "";
+
+        return mainRow + drawerRow;
+      })
+      .join("");
+
+    syncToolbar();
+  }
+
+  async function refreshProcessingMonitor() {
+    try {
+      const data = await api("/channels/processing");
+      pmState.rows = Array.isArray(data.channels) ? data.channels : [];
+      if (data.settings) pmState.settings = { ...pmState.settings, ...data.settings };
+      pmState.cacheBytes = Number(data.cache_bytes || 0);
+      renderProcessingTable();
+    } catch {
+      if (Array.isArray(channels) && channels.length) {
+        pmState.rows = channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          handle: c.handle || "",
+          layout: "splite50",
+          publish_mode: "auto_usa_peak",
+          current_step: 1,
+          progress: 0,
+          status: "ready",
+          has_error: false,
+          retry_count: 0,
+          max_retries: 10,
+          elapsed: "0.0s",
+        }));
+        renderProcessingTable();
+      }
     }
   }
 
-  const topBtn = $('btn-top-check-update');
-  const banner = $('app-update-banner');
-  const settingsInstallBtn = $('btn-settings-apply-update');
+  window.refreshProcessingMonitor = refreshProcessingMonitor;
 
-  if(checkRes && checkRes.update_available){
-    latestUpdateInfo = checkRes;
-    const newV = checkRes.latest_version || '';
-    if(topBtn){
-      topBtn.textContent = `🚀 Update v${newV} Ready!`;
-      topBtn.style.borderColor = '#22d3ee';
-      topBtn.style.color = '#55d8ed';
+  document.addEventListener("click", async (e) => {
+    const tab = e.target.closest("#pmFilterTabs .pm-tab");
+    if (tab) {
+      pmState.filter = tab.dataset.filter || "all";
+      document.querySelectorAll("#pmFilterTabs .pm-tab").forEach((t) => t.classList.toggle("is-active", t === tab));
+      renderProcessingTable();
+      return;
     }
-    if(settingsInstallBtn) settingsInstallBtn.classList.remove('hidden');
-    if($('upd-status-text')){
-      $('upd-status-text').textContent = `New version v${newV} available! ${checkRes.changelog ? 'Notes: ' + checkRes.changelog : ''}`;
+
+    const expBtn = e.target.closest("[data-expand-cid]");
+    if (expBtn) {
+      const cid = expBtn.getAttribute("data-expand-cid");
+      pmState.expandedId = pmState.expandedId === cid ? null : cid;
+      renderProcessingTable();
+      return;
     }
-    if(banner && updateDismissedVersion !== newV){
-      if($('app-update-banner-title')) $('app-update-banner-title').textContent = `🚀 Update Available: v${newV} (Installed: v${curV})`;
-      if($('app-update-banner-msg')) $('app-update-banner-msg').textContent = checkRes.changelog || 'A newer build was published. Click "Update & Restart Now" to upgrade automatically while keeping all your channels, API keys & videos.';
-      banner.classList.remove('hidden');
+
+    const row = e.target.closest("#channelProcessingBody .pm-row");
+    if (row) {
+      pmState.selectedId = row.getAttribute("data-cid");
+      renderProcessingTable();
+      return;
     }
-  }else{
-    if(topBtn){
-      topBtn.textContent = `⬆ v${curV} · Updates`;
-      topBtn.style.borderColor = '';
-      topBtn.style.color = '';
-    }
-    if(settingsInstallBtn) settingsInstallBtn.classList.add('hidden');
-    if(banner) banner.classList.add('hidden');
-    if(checkRes && $('upd-status-text')){
-      $('upd-status-text').textContent = checkRes.message || `Up to date on v${curV}.`;
-    }
-  }
-}
 
-async function checkAppUpdatesSilently(showToastOnResult = false){
-  try{
-    const verInfo = await api('/app/version');
-    const chk = await api('/app/check-update');
-    renderAppVersionAndUpdateUI(verInfo, chk);
-    if(showToastOnResult){
-      toast(chk.message || 'Update check complete.', !chk.ok && chk.configured);
-    }
-  }catch(e){
-    if(showToastOnResult) toast('Update check error: ' + (e.message || e), true);
-  }
-}
+    const btn = e.target.closest("#pmToolbar .pm-btn, #channelProcessingSection .pm-toggle-pill");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (!action) return;
 
-async function applyRemoteAppUpdate(btn){
-  const orig = btn ? btn.textContent : '';
-  if(btn){ btn.disabled = true; btn.textContent = '⏳ Downloading & Installing Update...'; }
-  try{
-    const zipUrl = (latestUpdateInfo && latestUpdateInfo.zip_url) || '';
-    const res = await api('/app/apply-update', {method:'POST', body: JSON.stringify({zip_url, auto_restart: true})});
-    toast(`Updated to v${res.current_version}! Reloading AutoClipping Studio...`);
-    setTimeout(() => window.location.reload(), 2200);
-  }catch(e){
-    toast('Update failed: ' + (e.message || e), true);
-    if(btn){ btn.disabled = false; btn.textContent = orig; }
-  }
-}
-
-if($('btn-top-check-update')) $('btn-top-check-update').addEventListener('click', () => checkAppUpdatesSilently(true));
-if($('btn-check-update-now')) $('btn-check-update-now').addEventListener('click', () => checkAppUpdatesSilently(true));
-if($('btn-banner-apply-update')) $('btn-banner-apply-update').addEventListener('click', () => applyRemoteAppUpdate($('btn-banner-apply-update')));
-if($('btn-settings-apply-update')) $('btn-settings-apply-update').addEventListener('click', () => applyRemoteAppUpdate($('btn-settings-apply-update')));
-if($('btn-banner-dismiss-update')) $('btn-banner-dismiss-update').addEventListener('click', () => {
-  if(latestUpdateInfo) updateDismissedVersion = latestUpdateInfo.latest_version || '';
-  if($('app-update-banner')) $('app-update-banner').classList.add('hidden');
-});
-
-if($('btn-save-update-cfg')){
-  $('btn-save-update-cfg').addEventListener('click', async () => {
-    try{
-      const saved = await api('/app/update-config', {
-        method: 'POST',
-        body: JSON.stringify({
-          github_repo: $('upd-github-repo') ? $('upd-github-repo').value : '',
-          update_manifest_url: $('upd-manifest-url') ? $('upd-manifest-url').value : '',
-        })
-      });
-      toast('Update source saved! Checking for updates...');
-      await checkAppUpdatesSilently(true);
-    }catch(e){
-      toast('Failed to save update source: ' + (e.message || e), true);
-    }
-  });
-}
-
-if($('inp-upload-update-zip')){
-  $('inp-upload-update-zip').addEventListener('change', async (ev) => {
-    const file = ev.target.files && ev.target.files[0];
-    if(!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    toast('Installing update from ZIP package...');
-    try{
-      const r = await fetch('/studio-api/app/upload-update-zip?auto_restart=true', {method:'POST', body: fd});
-      const data = await r.json();
-      if(!r.ok) throw new Error(data.detail || 'ZIP update failed');
-      toast(`Updated to v${data.current_version} (${data.updated_files} files)! Reloading...`);
-      setTimeout(() => window.location.reload(), 2200);
-    }catch(e){
-      toast(e.message || 'ZIP update failed', true);
-    }finally{
-      ev.target.value = '';
-    }
-  });
-}
-
-if($('btn-export-share-zip')){
-  $('btn-export-share-zip').addEventListener('click', async () => {
-    const btn = $('btn-export-share-zip');
-    const orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '📦 Building Share ZIP...';
-    try{
-      const bumpV = $('share-bump-version') ? $('share-bump-version').value.trim() : '';
-      const r = await fetch('/studio-api/app/export-share-zip', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({version: bumpV || null})
-      });
-      if(!r.ok) throw new Error('Export failed');
-      const blob = await r.blob();
-      const disp = r.headers.get('Content-Disposition') || '';
-      const m = disp.match(/filename="([^"]+)"/);
-      const fname = m ? m[1] : 'AutoClipping_Studio_Share.zip';
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fname;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast(`Exported ${fname} — ready to share with another PC!`);
-      await checkAppUpdatesSilently(false);
-    }catch(e){
-      toast(e.message || 'Share export failed', true);
-    }finally{
-      btn.disabled = false;
-      btn.textContent = orig;
-    }
-  });
-}
-
-// Auto-check on initial load and every 10 minutes
-setTimeout(() => checkAppUpdatesSilently(false), 1200);
-setInterval(() => checkAppUpdatesSilently(false), 10 * 60 * 1000);
-
-
-// === ZONGI Aurora Pro Queue, Event-Delegated Pause/Resume & Scoped Cache Controller ===
-const proSelectedIds = new Set();
-let proGlobalPaused = false;
-
-async function proApi(path, opts = {}) {
-  const res = await fetch('/studio-api/pro' + path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-  });
-  const data = await res.json().catch(() => ({ detail: 'Invalid server response' }));
-  if (!res.ok) throw new Error(data.detail || 'Pro API request failed');
-  return data;
-}
-
-function renderProTable(state) {
-  if (!state) return;
-  proGlobalPaused = !!state.global_paused;
-  const gBtn = document.getElementById('btn-pro-global-pause');
-  if (gBtn) {
-    gBtn.textContent = proGlobalPaused ? '▶ Resume All' : '⏸ Pause All';
-    gBtn.classList.toggle('is-paused', proGlobalPaused);
-    gBtn.classList.toggle('is-running', !proGlobalPaused);
-  }
-  const wSel = document.getElementById('pro-max-workers');
-  if (wSel && state.max_concurrent_workers) wSel.value = String(state.max_concurrent_workers);
-  const peakChk = document.getElementById('pro-usa-peak-lock');
-  if (peakChk) peakChk.checked = !!state.usa_peak_window_lock;
-
-  const tbody = document.getElementById('pro-channels-tbody');
-  if (!tbody) return;
-  const rows = state.rows || [];
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94A3B8;padding:14px">No stored channels yet. Use <b>＋ Store Channel</b> above to add one to SQLite WAL.</td></tr>';
-    return;
-  }
-
-  tbody.innerHTML = rows.map((r) => {
-    const checked = proSelectedIds.has(r.id) ? 'checked' : '';
-    const isWorking = r.active && !r.paused;
-    const spinner = isWorking ? '<span class="zongi-spinner"></span>' : '';
-    const pauseLabel = r.paused ? '▶ Resume' : '⏸ Pause';
-    const pauseCls = r.paused ? 'is-paused' : 'is-running';
-    return `
-      <tr data-cid="${esc(r.id)}" class="${isWorking ? 'is-loading' : ''}">
-        <td style="text-align:center"><input type="checkbox" class="pro-row-chk" data-cid="${esc(r.id)}" ${checked} /></td>
-        <td><b>${Number(r.no || 0)}</b></td>
-        <td>
-          <div><b>${esc(r.name)}</b></div>
-          <small style="color:#94A3B8">${esc(r.url)}</small>
-        </td>
-        <td>
-          <div style="display:flex;align-items:center;gap:6px">
-            ${spinner}
-            <strong style="color:#22D3EE">${esc(r.stage)}</strong>
-            <span style="color:#EC4899;font-size:11px;font-weight:700">${Number(r.elapsed_seconds || 0).toFixed(1)}s</span>
-          </div>
-          <small style="color:#CBD5E1">${esc(r.detail)}</small>
-        </td>
-        <td>
-          <select class="zongi-select" data-pro-field="layout_mode" data-cid="${esc(r.id)}">
-            <option value="splite50" ${r.layout_mode === 'splite50' ? 'selected' : ''}>splite50</option>
-            <option value="Game big" ${r.layout_mode === 'Game big' ? 'selected' : ''}>Game big</option>
-            <option value="Cam bottom" ${r.layout_mode === 'Cam bottom' ? 'selected' : ''}>Cam bottom</option>
-          </select>
-        </td>
-        <td>
-          <div class="proc-pct-cell">
-            <div class="proc-mini-bar"><div class="proc-mini-fill" style="width:${Number(r.progress_percent || 0)}%"></div></div>
-            <b style="color:#22D3EE">${Number(r.progress_percent || 0)}%</b>
-          </div>
-        </td>
-        <td>
-          <select class="zongi-select" data-pro-field="upload_mode" data-cid="${esc(r.id)}">
-            <option value="auto_usa_peak" ${r.upload_mode === 'auto_usa_peak' ? 'selected' : ''}>Auto (USA Peak)</option>
-            <option value="manual_review" ${r.upload_mode === 'manual_review' ? 'selected' : ''}>Manual Review</option>
-          </select>
-        </td>
-        <td style="text-align:right">
-          <div class="proc-row-btns">
-            <button type="button" class="zongi-btn is-aurora" data-pro-act="run_now" data-cid="${esc(r.id)}">▶ Run Now</button>
-            <button type="button" class="zongi-btn ${pauseCls}" data-pro-act="toggle_pause" data-paused="${r.paused ? '1' : '0'}" data-cid="${esc(r.id)}">${pauseLabel}</button>
-            <button type="button" class="zongi-btn" data-pro-act="retry" data-cid="${esc(r.id)}">↻ Retry</button>
-            <button type="button" class="zongi-btn is-danger" data-pro-act="clear_cache" data-cid="${esc(r.id)}">🧹 Clear</button>
-          </div>
-        </td>
-      </tr>
-    `;
-  }).join('');
-}
-
-document.addEventListener('click', async (ev) => {
-  try {
-    const actBtn = ev.target.closest('[data-pro-act]');
-    if (actBtn) {
-      const cid = actBtn.dataset.cid;
-      const act = actBtn.dataset.proAct;
-      const pauseMode = document.getElementById('pro-pause-mode')?.value || 'immediate';
-      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
-
-      if (act === 'toggle_pause') {
-        const nextPaused = actBtn.dataset.paused !== '1';
-        actBtn.dataset.paused = nextPaused ? '1' : '0';
-        actBtn.textContent = nextPaused ? '▶ Resume' : '⏸ Pause';
-        actBtn.classList.toggle('is-paused', nextPaused);
-        actBtn.classList.toggle('is-running', !nextPaused);
-        const st = await proApi(`/channels/${cid}/pause`, {
-          method: 'POST',
-          body: JSON.stringify({ paused: nextPaused, mode: pauseMode }),
+    btn.classList.add("is-loading");
+    try {
+      if (action === "master-clear") {
+        const r = await api("/cache/master-clear", { method: "POST" });
+        toast(r.message || "Master cache cleared.");
+      } else if (action === "toggle-auto-retry") {
+        const r = await api("/settings/processing-options", {
+          method: "POST",
+          body: JSON.stringify({ auto_retry_enabled: !pmState.settings.auto_retry_enabled }),
         });
-        renderProTable(st);
-        toast(nextPaused ? `Channel paused (${pauseMode})` : 'Channel resumed');
-      } else if (act === 'clear_cache') {
-        const res = await proApi('/cache/cleanup', {
-          method: 'POST',
-          body: JSON.stringify({ channel_ids: [cid], depth }),
+        toast(r.message || "Updated Auto-Retry setting.");
+      } else if (action === "toggle-auto-recover") {
+        const r = await api("/settings/processing-options", {
+          method: "POST",
+          body: JSON.stringify({ auto_recover_enabled: !pmState.settings.auto_recover_enabled }),
         });
-        renderProTable(res.state);
-        toast(`Cleared channel cache (${depth}: ${res.removed_items} item(s))`);
-      } else if (act === 'run_now' || act === 'retry') {
-        const st = await proApi(`/channels/${cid}/run`, { method: 'POST', body: '{}' });
-        renderProTable(st);
-        toast(act === 'retry' ? 'Retrying channel pipeline...' : 'Channel worker started');
+        toast(r.message || "Updated Auto-Recover setting.");
+      } else if (pmState.selectedId) {
+        const cid = encodeURIComponent(pmState.selectedId);
+        if (action === "run-now") {
+          const r = await api(`/channels/${cid}/run-now`, { method: "POST" });
+          toast(r.message || "Started channel pipeline.");
+        } else if (action === "pause") {
+          const r = await api(`/channels/${cid}/pause`, { method: "POST" });
+          toast(r.message || "Channel paused.");
+        } else if (action === "resume") {
+          const r = await api(`/channels/${cid}/resume`, { method: "POST" });
+          toast(r.message || "Channel resumed.");
+        } else if (action === "retry") {
+          const r = await api(`/channels/${cid}/retry`, { method: "POST" });
+          toast(r.message || "Retrying failed step...");
+        } else if (action === "clear-channel") {
+          const mode = document.getElementById("pmClearMode")?.value || "safe";
+          const r = await api(`/channels/${cid}/clear-cache`, {
+            method: "POST",
+            body: JSON.stringify({ mode }),
+          });
+          toast(r.message || "Channel cache cleared.");
+        }
+      }
+      await refreshProcessingMonitor();
+    } catch (err) {
+      toast(err.message || "Action failed");
+    } finally {
+      btn.classList.remove("is-loading");
+    }
+  });
+
+  document.addEventListener("change", async (e) => {
+    if (e.target.id === "pmWorkerSlots") {
+      try {
+        const r = await api("/settings/processing-options", {
+          method: "POST",
+          body: JSON.stringify({ max_concurrent_workers: Number(e.target.value || 2) }),
+        });
+        toast(r.message || "Updated active worker slots.");
+        await refreshProcessingMonitor();
+      } catch (err) {
+        toast(err.message);
       }
       return;
     }
 
-    if (ev.target.id === 'btn-pro-global-pause') {
-      const nextPaused = !proGlobalPaused;
-      const pauseMode = document.getElementById('pro-pause-mode')?.value || 'immediate';
-      const gBtn = ev.target;
-      gBtn.textContent = nextPaused ? '▶ Resume All' : '⏸ Pause All';
-      gBtn.classList.toggle('is-paused', nextPaused);
-      gBtn.classList.toggle('is-running', !nextPaused);
-      const st = await proApi('/pause-global', {
-        method: 'POST',
-        body: JSON.stringify({ paused: nextPaused, mode: pauseMode }),
-      });
-      renderProTable(st);
-      toast(nextPaused ? `Global pause active (${pauseMode})` : 'Global workers resumed');
-    } else if (ev.target.id === 'btn-pro-store') {
-      const st = await proApi('/channels', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: document.getElementById('pro-ch-name')?.value || '',
-          url: document.getElementById('pro-ch-url')?.value || '',
-          layout_mode: document.getElementById('pro-ch-layout')?.value || 'splite50',
-          upload_mode: document.getElementById('pro-ch-upload')?.value || 'auto_usa_peak',
-        }),
-      });
-      if (document.getElementById('pro-ch-name')) document.getElementById('pro-ch-name').value = '';
-      if (document.getElementById('pro-ch-url')) document.getElementById('pro-ch-url').value = '';
-      renderProTable(st);
-      toast('Stored channel in SQLite WAL queue');
-    } else if (ev.target.id === 'btn-pro-clear-selected') {
-      if (!proSelectedIds.size) {
-        toast('Select at least one channel checkbox first');
-        return;
+    const prefSel = e.target.closest(".pm-row-select");
+    if (prefSel) {
+      const cid = encodeURIComponent(prefSel.dataset.cid);
+      const key = prefSel.dataset.pref;
+      try {
+        await api(`/channels/${cid}/processing-prefs`, {
+          method: "PUT",
+          body: JSON.stringify({ [key]: prefSel.value }),
+        });
+        toast(`Updated ${key.replace("_", " ")} to ${prefSel.value}`);
+        await refreshProcessingMonitor();
+      } catch (err) {
+        toast(err.message);
       }
-      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
-      const res = await proApi('/cache/cleanup', {
-        method: 'POST',
-        body: JSON.stringify({ channel_ids: Array.from(proSelectedIds), depth }),
-      });
-      renderProTable(res.state);
-      toast(`Cleared selected cache (${depth}: ${res.removed_items} item(s))`);
-    } else if (ev.target.id === 'btn-pro-clear-all') {
-      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
-      const res = await proApi('/cache/cleanup', {
-        method: 'POST',
-        body: JSON.stringify({ channel_ids: null, depth }),
-      });
-      renderProTable(res.state);
-      toast(`Cleared all cache (${depth}: ${res.removed_items} item(s))`);
-    } else if (ev.target.id === 'btn-pro-recover') {
-      const res = await proApi('/recover', { method: 'POST', body: '{}' });
-      renderProTable(res.state);
-      toast(`Recovered ${res.recovered_count || 0} interrupted job(s)`);
     }
-  } catch (err) {
-    toast(err.message || 'Action failed');
-  }
-});
+  });
 
-document.addEventListener('change', async (ev) => {
-  try {
-    if (ev.target.classList.contains('pro-row-chk')) {
-      const cid = ev.target.dataset.cid;
-      if (ev.target.checked) proSelectedIds.add(cid);
-      else proSelectedIds.delete(cid);
-    } else if (ev.target.id === 'pro-check-all') {
-      document.querySelectorAll('.pro-row-chk').forEach((cb) => {
-        cb.checked = ev.target.checked;
-        if (cb.checked) proSelectedIds.add(cb.dataset.cid);
-        else proSelectedIds.delete(cb.dataset.cid);
-      });
-    } else if (ev.target.dataset.proField) {
-      const cid = ev.target.dataset.cid;
-      const field = ev.target.dataset.proField;
-      const st = await proApi(`/channels/${cid}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ [field]: ev.target.value }),
-      });
-      renderProTable(st);
-      toast('Channel setting saved to SQLite WAL');
-    } else if (ev.target.id === 'pro-max-workers' || ev.target.id === 'pro-usa-peak-lock') {
-      const st = await proApi('/settings', {
-        method: 'POST',
-        body: JSON.stringify({
-          max_concurrent_workers: Number(document.getElementById('pro-max-workers')?.value || 2),
-          usa_peak_window_lock: !!document.getElementById('pro-usa-peak-lock')?.checked,
-        }),
-      });
-      renderProTable(st);
-      toast('Pro worker & USA Peak settings updated');
-    }
-  } catch (err) {
-    toast(err.message || 'Update failed');
-  }
-});
+  refreshProcessingMonitor();
+  setInterval(refreshProcessingMonitor, 2000);
+})();
 
-async function refreshProState() {
-  try {
-    const st = await proApi('/state');
-    renderProTable(st);
-  } catch {}
-}
-refreshProState();
-setInterval(refreshProState, 1000);
+/* Auto-update client. Talks to /update/check and /update/apply (see app_py_patch.txt). */
+(function(){
+  'use strict';
+  var $=function(id){return document.getElementById(id)};
+  var banner=$('update-banner'),title=$('upd-title'),notes=$('upd-notes'),ver=$('app-version');
+  var DISMISS_KEY='upd-dismissed',CHECK_EVERY=6*60*60*1000;
+  function toast(m){var t=$('toast');if(!t)return;t.textContent=m;t.classList.add('show');setTimeout(function(){t.classList.remove('show')},3500)}
+  function dismissed(v){try{return sessionStorage.getItem(DISMISS_KEY)===v}catch(e){return false}}
+  function remember(v){try{sessionStorage.setItem(DISMISS_KEY,v)}catch(e){}}
+  function check(manual){
+    return fetch('/update/check',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+      if(ver&&d.current)ver.textContent=d.current;
+      if(d.update&&(manual||!dismissed(d.latest))){
+        title.textContent='New version '+d.latest+' available (you have '+d.current+')';
+        notes.textContent=(d.notes||'').split('\n')[0]||'Click Update now to install.';
+        banner.dataset.latest=d.latest;banner.classList.remove('hidden');
+      }else if(manual){toast(d.ok===false?'Could not check for updates (offline?)':'You are on the latest version')}
+    }).catch(function(){if(manual)toast('Could not check for updates')});
+  }
+  function waitForRestart(){
+    var tries=0;(function poll(){
+      fetch('/healthz',{cache:'no-store'}).then(function(r){if(r.ok)location.reload();else throw 0}).catch(function(){
+        if(++tries>90){toast('Update is taking long. Reload this page manually.');banner.classList.remove('busy');return}
+        setTimeout(poll,2000);
+      });
+    })();
+  }
+  if(banner){
+    $('upd-later').onclick=function(){remember(banner.dataset.latest||'');banner.classList.add('hidden')};
+    $('upd-apply').onclick=function(){
+      banner.classList.add('busy');title.textContent='Updating… the app will restart';notes.textContent='Please keep this window open.';
+      fetch('/update/apply',{method:'POST'}).catch(function(){}).then(function(){setTimeout(waitForRestart,3000)});
+    };
+  }
+  var b=$('btn-check-update');if(b)b.onclick=function(){check(true)};
+  check(false);setInterval(function(){check(false)},CHECK_EVERY);
+})();

@@ -666,6 +666,19 @@ def studio_assets(name: str):
         raise HTTPException(404)
     return FileResponse(ROOT/name)
 
+
+# ---- Auto-update (GitHub Releases). Needs updater.py + VERSION next to app.py.
+import updater
+
+@app.get('/update/check')
+def update_check():
+    return updater.check()
+
+@app.post('/update/apply')
+def update_apply():
+    threading.Thread(target=updater.apply_and_exit, daemon=True).start()
+    return {'ok': True}
+
 if __name__=='__main__':
  lan=os.environ.get('NEONCLIPPING_LAN')=='1'
  if lan:

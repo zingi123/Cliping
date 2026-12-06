@@ -141,3 +141,13 @@ def render_graph(name, rects, top=.32, width=1080, height=1920):
         parts.append(f"[b{i-1}][p{i}]overlay={layer['x']}:{layer['y']}:shortest=1[b{i}]")
     parts.append(f'[b{len(layers)-1}]null[base]')
     return ';'.join(parts)
+
+
+def resolve_layout_for_clip(requested_layout: str | None = None, has_facecam: bool = True) -> str:
+    """Return 'full_screen' automatically whenever a clip has no streamer facecam."""
+    if not has_facecam:
+        return "full_screen"
+    valid = {"split_50", "splite50", "game_big", "Game big", "cam_bottom", "Cam bottom", "full_screen", "Full Screen"}
+    if requested_layout and requested_layout in valid:
+        return requested_layout
+    return "split_50"
