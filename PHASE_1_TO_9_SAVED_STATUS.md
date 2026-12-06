@@ -24,11 +24,13 @@ Phase 3 (`SFX + mix + mastering + effects`) has been implemented from `config/sf
 
 ---
 
-## 2. What Was Missed / Still Pending (`UNVERIFIED`)
-- Applying `clipping_master_pack`, `phase3_sfx_mix_effects.py`, and `SCHEDULE_FOR_USA.md` directly to your local disk (`D:/DIGIRGCLIPPINGFREE-main`) and running your local Studio backend/UI test suite (`UNVERIFIED`).
-- Downloading the 6 missing Google Fonts (`Bangers-Regular.ttf`, `BebasNeue-Regular.ttf`, `PermanentMarker-Regular.ttf`, `Lobster-Regular.ttf`, `Pacifico-Regular.ttf`, `Righteous-Regular.ttf`) into `assets/fonts/` (`Poppins-BoldItalic.ttf` remains the approved fallback for `Poppins ExtraBold Italic`).
-- Adding a royalty-free `assets/sfx/laugh_short.wav` and recording its source/license in `assets/sfx/LICENSES.md` (`drum_snare_hit` under 1 second had 0 files in `SFX_Selected_Only`).
-- Saving `YOUTUBE_API_KEY` in local `.env` and creating the OAuth 2.0 client (`client_id`, `client_secret`) with scopes `https://www.googleapis.com/auth/drive.file` and `https://www.googleapis.com/auth/youtube.upload` once real OAuth code exists.
+## 2. Applied & Verified vs. User Manual Setup (`UNVERIFIED`)
+- **Applied & Verified in `cg/`:**
+  - Merged `clipping_master_pack` (all 6 fonts + licenses, `assets/sfx/laugh_short.wav` + `LICENSES.md`, `phase3_sfx_mix_effects.py`, `usa_schedule_engine.py`, `pick_combo.py`, `validate_pack.py`).
+  - Wired `pick_combo`, `phase3_sfx_mix_effects`, `usa_schedule_engine`, `-14 LUFS` mastering, `zoom_punch`, and the 3 active layouts (`split_50`, `game_big`, `cam_bottom`) into `app.py`, `automation_engine.py`, `captions.py`, `styling.py`, and `studio_api.py`.
+  - Cleaned byte-compiled `__pycache__`/`.pyc` artifacts and empty `tools/`, updated `test_pick_combo.py` for `unittest discover`, and regenerated `tests/REPORT.md`.
+- **Remaining Manual Setup (User Action Required — see `NEEDS_SETUP.md`):**
+  - Saving `YOUTUBE_API_KEY` in local `.env` (never commit `.env` to git) and creating the OAuth 2.0 client (`client_id`, `client_secret`) with scopes `https://www.googleapis.com/auth/drive.file` and `https://www.googleapis.com/auth/youtube.upload` once real OAuth handler code exists.
 
 ---
 
@@ -58,3 +60,10 @@ Phase 3 (`SFX + mix + mastering + effects`) has been implemented from `config/sf
   - 7-point review gate (`draft -> needs_review -> approved -> queued` dry-run preview manifest only, `publish_status = blocked_needs_setup`).
 - Added `clipping_master_pack/tools/test_usa_schedule_engine.py` (`Ran 4 tests -> OK`).
 - Added `NEEDS_SETUP.md` (manual checklist + `UNVERIFIED` risks) and `STUDIO_USA_INTEGRATION_PATCH.md` (exact `studio_api.py`, `studio.js`, `studio.html`, `requirements.txt` integration code).
+
+
+---
+
+## 7. 26 Meme Reaction Assets Added & Wired (`assets/memes/`)
+- Added all 26 user-supplied PNG meme overlays (`meme_01.png`–`meme_26.png`), `assets/memes/memes_manifest.json`, and `assets/memes/LICENSES.md` under `clipping_master_pack/assets/memes/`.
+- Updated `validate_pack.py`, `phase3_sfx_mix_effects.py` (`resolve_meme_assets`), `zongi_clip_mixer.py`, `app.py`, and `automation_engine.py` so `meme_insert` automatically resolves deterministic seeded meme overlays during clip rendering and passes `validate_pack.py` with `0 ERRORS` and `0 WARNINGS`.

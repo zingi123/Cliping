@@ -190,15 +190,14 @@ def group_words(words,max_words=4,max_chars=24,gap=0.45):
         chars=sum(len(x['text'])+1 for x in cur)
         stop=nxt is None or len(cur)>=max_words or (len(cur)>=2 and (text[-1:] in '.?!,;:।…' or nxt['start']-w['end']>gap)) or (len(cur)>=2 and chars+len(nxt['text'])>max_chars)
         if stop:groups.append(cur);cur=[]
-    # a lone trailing word reads badly: merge it into the previous group when that stays <=4 words
     if len(groups)>1 and len(groups[-1])==1 and len(groups[-2])<max_words and groups[-1][0]['start']-groups[-2][-1]['end']<gap:
-        lone=groups.pop();groups[-1]+=lone       # (groups[-2]+=groups.pop() stored into the wrong group after the pop)
-    if max_words>1 and len(groups)>1 and len(groups[-1])==1 and len(groups[-2])>=max_words:     # 4+1 -> 3+2
+        lone=groups.pop();groups[-1]+=lone
+    if max_words>1 and len(groups)>1 and len(groups[-1])==1 and len(groups[-2])>=max_words:
         groups[-1].insert(0,groups[-2].pop())
     return groups
 
 def hook_lines(hook,width=17,max_lines=3):
-    """Whole words only, 1-3 short centred lines (the old fixed-position hook ran off both screen edges)."""
+    """Whole words only, 1-3 short centred lines."""
     import textwrap
     words=safe(hook).split()
     text=' '.join(words)
@@ -208,13 +207,12 @@ def hook_lines(hook,width=17,max_lines=3):
     return lines[:max_lines]
 
 BS=chr(92)
-ANIMS=('highlight','pop_in','pop_in_line','one_by_one','build_up','full_line')
+ANIMS=('highlight','pop_in','pop_in_line','one_by_one','build_up','full_line','smooth_bounce','glow_bounce','slide_up_bounce','perspective_anchor','word_by_word_highlight','blur_drop','adaptive_blending','shine_reveal','bold_outline','flicker_subject')
 
 def write(words,style,folder,name,hook='',position=1450,hook_y=300,width=1080,height=1920,anim='highlight',appearance=None):
     from brands import appearance as validate_appearance,ass_color
     custom=validate_appearance(appearance or {})
     scale=min(width/1080,height/1920)
-    # Font fallback resolves Hindi through installed Windows Nirmala UI.
     ass=['[Script Info]','ScriptType: v4.00+',f'PlayResX: {width}',f'PlayResY: {height}','WrapStyle: 2',
          '[V4+ Styles]','Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
          'Style: Main,Arial,72,&H00FFFFFF,&H0000FFFF,&H00100B18,&H99000000,-1,0,0,0,100,100,0,0,1,5,2,5,50,50,0,1',
@@ -238,20 +236,64 @@ def write(words,style,folder,name,hook='',position=1450,hook_y=300,width=1080,he
             text='{'+pos+BS+'c'+rest+BS+'fad(90,0)}'+' '.join(cs(safe(w['text'])) for w in group)
             ass.append(f'Dialogue: 1,{stamp(begin,True)},{stamp(end,True)},Main,,0,0,0,,{text}')
             continue
+        explicit_capcut = anim in (
+            'smooth_bounce','glow_bounce','slide_up_bounce','perspective_anchor',
+            'word_by_word_highlight','blur_drop','adaptive_blending','shine_reveal',
+            'bold_outline','flicker_subject'
+        )
+        anim_spec = anim if explicit_capcut else (MASTER_SUBTITLE_STYLES.get(style) or {}).get('animation', anim)
+        base_x = width // 2
+        base_y = int(position)
         for n,word in enumerate(group):
             a=max(begin,word['start']);b=group[n+1]['start'] if n+1<len(group) else end
             if b<=a:continue
             if anim=='one_by_one':visible=[n]
             elif anim in ('build_up','pop_in'):visible=list(range(n+1))
-            else:visible=list(range(len(group)))          # highlight, pop_in_line
+            else:visible=list(range(len(group)))
             chunks=[]
             for k in visible:
                 t=cs(safe(group[k]['text']));newest=(k==n)
-                if newest and (pop or anim in ('pop_in','one_by_one')):
-                    pp=str(pop or 118)
-                    chunks.append('{'+BS+'c'+active+BS+'fscx100'+BS+'fscy100'+BS+'t(0,110,'+BS+'fscx'+pp+BS+'fscy'+pp+')'+BS+'t(110,230,'+BS+'fscx100'+BS+'fscy100)}'+t+'{'+BS+'fscx100'+BS+'fscy100}')
-                else:chunks.append('{'+BS+'c'+(active if newest else rest)+'}'+t)
-            lead=(BS+'fscx82'+BS+'fscy82'+BS+'t(0,140,'+BS+'fscx100'+BS+'fscy100)'+BS+'fad(80,0)') if (anim=='pop_in_line' and n==0) else ''
+                if newest and anim_spec=='smooth_bounce':
+                    chunks.append('{'+BS+'c'+active+BS+'fscx82'+BS+'fscy82'+BS+'t(0,95,'+BS+'fscx107'+BS+'fscy107)'+BS+'t(95,160,'+BS+'fscx100'+BS+'fscy100)}'+t+'{'+BS+'fscx100'+BS+'fscy100}')
+                elif newest and anim_spec=='glow_bounce':
+                    chunks.append('{'+BS+'c'+active+BS+'blur4'+BS+'3c'+active+BS+'fscx85'+BS+'fscy85'+BS+'t(0,100,'+BS+'fscx113'+BS+'fscy113)'+BS+'t(100,180,'+BS+'fscx100'+BS+'fscy100'+BS+'blur1)}'+t+'{'+BS+'fscx100'+BS+'fscy100'+BS+'blur0}')
+                elif newest and anim_spec=='blur_drop':
+                    chunks.append('{'+BS+'c'+active+BS+'blur8'+BS+'fscx148'+BS+'fscy148'+BS+'t(0,110,'+BS+'fscx100'+BS+'fscy100'+BS+'blur0)}'+t+'{'+BS+'fscx100'+BS+'fscy100'+BS+'blur0}')
+                elif newest and anim_spec=='flicker_subject':
+                    chunks.append('{'+BS+'c'+active+BS+'alpha&H00&'+BS+'t(0,45,'+BS+'alpha&HAA&)'+BS+'t(45,90,'+BS+'alpha&H00&)'+BS+'t(90,135,'+BS+'alpha&H88&)'+BS+'t(135,175,'+BS+'alpha&H00&)'+BS+'fscx112'+BS+'fscy112'+BS+'t(0,175,'+BS+'fscx100'+BS+'fscy100)}'+t+'{'+BS+'alpha&H00&'+BS+'fscx100'+BS+'fscy100}')
+                elif newest and (pop or anim in ('pop_in','one_by_one') or anim_spec in ('word_pop','word_by_word_highlight','bounce_in','pop_wobble','zoom_punch','bounce_out')):
+                    pp=str(pop or (125 if anim_spec=='zoom_punch' else 115))
+                    wobble_tag=''
+                    if anim_spec=='pop_wobble':
+                        wobble_tag=BS+'frz-4'+BS+'t(0,90,'+BS+'frz4)'+BS+'t(90,180,'+BS+'frz-3)'+BS+'t(180,260,'+BS+'frz0)'
+                    chunks.append('{'+BS+'c'+active+BS+'fscx100'+BS+'fscy100'+wobble_tag+BS+'t(0,110,'+BS+'fscx'+pp+BS+'fscy'+pp+')'+BS+'t(110,230,'+BS+'fscx100'+BS+'fscy100)}'+t+'{'+BS+'fscx100'+BS+'fscy100'+BS+'frz0}')
+                else:
+                    chunks.append('{'+BS+'c'+(active if newest else rest)+'}'+t)
+            lead=''
+            if anim_spec=='bounce_in' or (anim=='pop_in_line' and n==0):
+                y_from=base_y+round(42*scale)
+                lead=BS+'move('+str(base_x)+','+str(y_from)+','+str(base_x)+','+str(base_y)+',0,140)'+BS+'fscx84'+BS+'fscy84'+BS+'t(0,140,'+BS+'fscx108'+BS+'fscy108)'+BS+'t(140,220,'+BS+'fscx100'+BS+'fscy100)'+BS+'fad(70,0)'
+            elif anim_spec=='slide_up_bounce' and n==0:
+                y_from=base_y+round(38*scale)
+                lead=BS+'move('+str(base_x)+','+str(y_from)+','+str(base_x)+','+str(base_y)+',0,150)'+BS+'fscx92'+BS+'fscy92'+BS+'t(0,120,'+BS+'fscx106'+BS+'fscy106)'+BS+'t(120,190,'+BS+'fscx100'+BS+'fscy100)'+BS+'fad(80,0)'
+            elif anim_spec=='perspective_anchor':
+                lead=BS+'frx14'+BS+'fry-8'+BS+'t(0,180,'+BS+'frx8'+BS+'fry-4)'
+            elif anim_spec=='adaptive_blending':
+                lead=BS+'bord'+str(round(12*scale))+BS+'3c&H00080B16&'+BS+'3a&H44&'+BS+'shad0'
+            elif anim_spec=='shine_reveal' and n==0:
+                x0=max(0,base_x-round(480*scale));x1=min(width,base_x+round(480*scale))
+                y0=max(0,base_y-round(90*scale));y1=min(height,base_y+round(90*scale))
+                lead=BS+'blur3'+BS+'clip('+str(x0)+','+str(y0)+','+str(x0+40)+','+str(y1)+')'+BS+'t(0,210,'+BS+'clip('+str(x0)+','+str(y0)+','+str(x1)+','+str(y1)+')'+BS+'blur0)'
+            elif anim_spec=='bold_outline':
+                lead=BS+'bord'+str(round(10*scale))+BS+'3c&H00000000&'+BS+'shad'+str(round(3*scale))
+            elif anim_spec=='slide_up' and n==0:
+                y_from=base_y+round(28*scale)
+                lead=BS+'move('+str(base_x)+','+str(y_from)+','+str(base_x)+','+str(base_y)+',0,180)'+BS+'fad(110,0)'
+            elif anim_spec=='fade_stretch' and n==0:
+                lead=BS+'fscx95'+BS+'fscy95'+BS+'t(0,180,'+BS+'fscx100'+BS+'fscy100)'+BS+'fad(120,0)'
+            elif anim_spec=='typewriter_bounce':
+                char_ms=min(220,max(40,len(' '.join(safe(group[idx]['text']) for idx in visible))*35))
+                lead=BS+'fad(0,0)'+BS+'t(0,'+str(char_ms)+','+BS+'fscx104'+BS+'fscy104)'+BS+'t('+str(char_ms)+','+str(char_ms+120)+','+BS+'fscx100'+BS+'fscy100)'
             text='{'+pos+lead+'}'+' '.join(chunks)
             ass.append(f'Dialogue: 1,{stamp(a,True)},{stamp(b,True)},Main,,0,0,0,,{text}')
     if hook.strip():

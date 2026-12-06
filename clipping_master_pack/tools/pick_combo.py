@@ -6,7 +6,9 @@ import json, os, random, argparse
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-def cfg(name): return json.load(open(os.path.join(ROOT, "config", name), encoding="utf-8"))
+def cfg(name):
+    with open(os.path.join(ROOT, "config", name), encoding="utf-8") as f:
+        return json.load(f)
 
 def load_all():
     return dict(layouts=cfg("layouts.json"), styles=cfg("subtitle_styles.json"),

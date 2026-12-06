@@ -422,20 +422,32 @@ def enqueue_clip_slot(
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     initial_checks = {k: False for k in REVIEW_CHECK_KEYS}
 
+    sched_cols = {r[1] for r in conn.execute("PRAGMA table_info(schedule)").fetchall()}
+    ins_cols = [
+        "id", "channel_id", "day_label", "slot_label", "slot_date", "slot_time",
+        "scheduled_local", "scheduled_utc", "clip_id", "source_video_id",
+        "title", "description", "hashtags", "srt_lang", "srt_background_box",
+        "review_state", "review_checks", "dry_run", "publish_status", "created_at",
+    ]
+    ins_vals = [
+        item_id, channel_id, day_label, slot_label, slot_date, chosen_base_time,
+        sched_local, sched_utc, clip_id, source_video_id,
+        title, description, hashtags, "en", 0,
+        "draft", json.dumps(initial_checks), 1, "blocked_needs_setup", now_iso,
+    ]
+    if "created" in sched_cols:
+        ins_cols.append("created")
+        ins_vals.append(dt.datetime.now(dt.timezone.utc).timestamp())
+    if "day" in sched_cols:
+        ins_cols.append("day")
+        ins_vals.append(day_index)
+    if "slot" in sched_cols:
+        ins_cols.append("slot")
+        ins_vals.append(slot_index + 1)
+    placeholders = ", ".join(["?"] * len(ins_cols))
     conn.execute(
-        """
-        INSERT INTO schedule(
-            id, channel_id, day_label, slot_label, slot_date, slot_time,
-            scheduled_local, scheduled_utc, clip_id, source_video_id,
-            title, description, hashtags, srt_lang, srt_background_box,
-            review_state, review_checks, dry_run, publish_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'en', 0, 'draft', ?, 1, 'blocked_needs_setup', ?)
-        """,
-        (
-            item_id, channel_id, day_label, slot_label, slot_date, chosen_base_time,
-            sched_local, sched_utc, clip_id, source_video_id,
-            title, description, hashtags, json.dumps(initial_checks), now_iso,
-        ),
+        f"INSERT INTO schedule({', '.join(ins_cols)}) VALUES ({placeholders})",
+        tuple(ins_vals),
     )
     _log_audit(conn, "schedule", item_id, "enqueue_draft", {"channel_id": channel_id, "slot_label": slot_label, "scheduled_utc": sched_utc})
     conn.commit()

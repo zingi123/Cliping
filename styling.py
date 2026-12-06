@@ -123,12 +123,11 @@ def source_info(path):
 class Plan:
     def __init__(self, spec):
         self.__dict__.update(spec)
-        self.inputs = []          # extra ffmpeg input arguments, appended after the source input
+        self.inputs = []
         self.next_input = 1
         self.data = getattr(self, 'data', None)
         self.job = getattr(self, 'job', 'style')
 
-    # ---- ffmpeg inputs
     def add_input(self, args):
         self.inputs += args
         i = self.next_input
@@ -139,7 +138,6 @@ class Plan:
     def active(self):
         return any((self.template != 'none', self.bg_mode, self.padding > 0, self.watermark, self.music, self.credit, self.outro_text))
 
-    # ---- video graph
     def graph(self, base_graph, src, width, height, duration):
         """Return a graph that ends in [base] (width x height)."""
         self.width, self.height = width, height
@@ -155,7 +153,7 @@ class Plan:
             idx = self.add_input(['-loop', '1', '-framerate', f'{fps:.3f}', '-i', str(self.watermark)])
             w = max(16, int(width * self.watermark_size / 100) // 2 * 2)
             m = int(width * .055)
-            top = int(height * .14)            # stays under the platform's top bar
+            top = int(height * .14)
             xs = {'l': m, 'r': f'W-w-{m}'}
             side = 'l' if self.watermark_pos in ('tl', 'bl') else 'r'
             y = top if self.watermark_pos in ('tl', 'tr') else f'H-h-{int(height * .22)}'
@@ -164,7 +162,6 @@ class Plan:
         return g
 
     def _round(self, src, w, h, r, dst):
-        """Graph piece that rounds the corners of [src] (w x h) into [dst]. Uses a cached mask PNG, so it is cheap per frame."""
         r = int(r)
         w, h = int(w) // 2 * 2, int(h) // 2 * 2
         if r <= 0:
@@ -208,7 +205,6 @@ class Plan:
         parts.append('[bgc][card]overlay=(W-w)/2:(H-h)/2:shortest=1[base]')
         return ';'.join(parts)
 
-    # ---- templates
     def _template_geometry(self, W, H):
         s = self.s
         t = self.template
@@ -236,7 +232,7 @@ class Plan:
             clip_y = top + box_h + int(70 * s)
             g.update(lines=lines, box=(int(W * .06), top, int(W * .88), box_h), clip=((W - clip_w) // 2, clip_y, clip_w, clip_h),
                      caption_y=clip_y + clip_h + int(170 * s))
-        else:   # breaking_news
+        else:
             clip_w = W
             clip_h = int(W * 9 / 16) // 2 * 2
             lines = textwrap.wrap(hook.upper(), 26)[:3] or ['']
@@ -265,9 +261,7 @@ class Plan:
                 + self._round('[cl0]', cw, ch, radius, '[clipv]') +
                 f';[bgc][clipv]overlay={cx}:{cy}:shortest=1[base]')
 
-    # ---- ASS additions
     def ass(self, duration):
-        """-> (extra_style_lines, extra_event_lines). Called after the captions file has been written."""
         styles, ev = [], []
         W, H, s = self.width, self.height, self.s
         if self.template != 'none':
@@ -329,7 +323,6 @@ class Plan:
             ev.append(f'Dialogue: 1,0:00:00.00,9:59:59.00,Main,,0,0,0,,{{\\an4\\fs{round(36 * s)}\\b1\\bord0\\shad0\\c&H00FFFFFF&\\move({W},{round(tg["ticker_y"] + 31 * s)},{-len(tick) * 21 * s:.0f},{round(tg["ticker_y"] + 31 * s)},0,20000)\\clip(0,{tg["ticker_y"]},{W},{round(tg["ticker_y"] + 62 * s)})}}{tick}')
         return under, ev
 
-    # ---- audio
     def audio(self, duration):
         """-> (filter_complex_part or None, map label or None). Source audio is label [0:a]."""
         if not self.music:
@@ -376,7 +369,7 @@ def plan(body, data):
     if spec['bg_mode'] == 'image' and not spec['bg_image']:
         raise ValueError('Upload a background image first.')
     if spec['bg_mode'] and spec['padding'] == 0 and spec['bg_mode'] != 'blur' and template == 'none':
-        spec['padding'] = 6      # a background is only visible around a padded card
+        spec['padding'] = 6
     p = Plan(spec)
     return p if p.active else None
 
@@ -418,7 +411,7 @@ def attach(app, data):
                     raise HTTPException(400, 'That file is too large.')
                 out.write(chunk)
         r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', str(p)], capture_output=True, text=True)
-        want = 'video' if kind == 'image' else 'audio'      # ffprobe reports a still image as a video stream
+        want = 'video' if kind == 'image' else 'audio'
         if r.returncode or want not in r.stdout:
             p.unlink(missing_ok=True)
             raise HTTPException(400, 'That is not a valid ' + kind + ' file.')
@@ -447,7 +440,7 @@ def plan_phase3_sfx(preset_name='gaming_clip', duration_sec=35.0, seed=42, punch
 
 def build_phase3_sfx_track(out_wav_path, preset_name='gaming_clip', duration_sec=35.0, seed=42, punchline_sec=None, keyword_times_sec=None):
     """Renders the mastered -14 LUFS Phase 3 SFX WAV track (with 150 Hz high-pass & 0.5s silent tail)."""
-    from clipping_master_pack.tools.phase3_sfx_mix_effects import build_phase3_sfx_wav
+    from clipping_master_pack.tools.phase3_sfx_mix_effects import render_mixed_audio_wav
     info = plan_phase3_sfx(preset_name, duration_sec, seed, punchline_sec, keyword_times_sec)
-    wav_meta = build_phase3_sfx_wav(info['phase3'], Path(out_wav_path), seed=seed)
+    wav_meta = render_mixed_audio_wav(info['phase3'], Path(out_wav_path), voice_samples=None, music_samples=None, sr=44100)
     return {**info, 'audio': wav_meta}

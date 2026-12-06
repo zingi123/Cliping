@@ -71,6 +71,8 @@ class TestPhase3SfxMixEffects(unittest.TestCase):
         fx_types = [f["type"] for f in plan["visual_effects"]]
         self.assertIn("zoom_punch", fx_types)
         self.assertIn("meme_insert", fx_types)
+        meme_fx = next(f for f in plan["visual_effects"] if f["type"] == "meme_insert")
+        self.assertTrue(meme_fx.get("meme_asset") and Path(meme_fx["meme_asset"]).is_file())
 
         # Render WAV and verify 0.5s silent tail at end
         wav_out = self.out_dir / "clip_30s.wav"

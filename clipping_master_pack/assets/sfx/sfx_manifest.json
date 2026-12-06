@@ -1,117 +1,243 @@
 {
-  "note": "Most files are original synthesized sounds generated for this project (free to use, no copyright issue). They are clean but basic. You may replace any of them with better royalty-free files of the SAME file name.",
-  "files": [
-    {
-      "type": "whoosh",
-      "file": "sfx/whoosh_1.wav",
-      "status": "GENERATED_SYNTH"
+  "version": "2.0",
+  "auto_moment_cut_rule": {
+    "enabled": true,
+    "description": "Automatically trims silence and caps every SFX slice so it never bleeds over the next spoken line or scene cut.",
+    "silence_trim_threshold_db": -38,
+    "max_overlap_into_next_cue_sec": 0.08,
+    "min_gap_between_sfx_sec": 1.6,
+    "default_fade_out_sec": 0.15
+  },
+  "effects": {
+    "gun_reload_shot": {
+      "file": "gun_reload_shot.mp3",
+      "original_name": "( gun reload and shot ) sound effect.mp3",
+      "size_bytes": 164395,
+      "title": "Gun Reload and Shot",
+      "situation": "rage_scream",
+      "triggers": [
+        "shoot",
+        "shot",
+        "gun",
+        "headshot",
+        "sniped",
+        "bang",
+        "kill",
+        "killed",
+        "ammo",
+        "reload"
+      ],
+      "max_dur_sec": 1.35,
+      "fade_out_sec": 0.12,
+      "gain": 0.85,
+      "description": "Sharp gun reload + gunshot punch for FPS/GTA action & rage kills."
     },
-    {
-      "type": "whoosh",
-      "file": "sfx/whoosh_2.wav",
-      "status": "GENERATED_SYNTH"
+    "love_moment": {
+      "file": "love_moment.mp3",
+      "original_name": "( love moment ) sound effect.mp3",
+      "size_bytes": 360573,
+      "title": "Love Moment (Romantic Sax)",
+      "situation": "love_moment",
+      "triggers": [
+        "love",
+        "cute",
+        "kiss",
+        "heart",
+        "girlfriend",
+        "boyfriend",
+        "date",
+        "romance",
+        "sweet",
+        "marry"
+      ],
+      "max_dur_sec": 2.2,
+      "fade_out_sec": 0.25,
+      "gain": 0.65,
+      "description": "Smooth saxophone music cue for funny romance, simp, or wholesome moments."
     },
-    {
-      "type": "whoosh",
-      "file": "sfx/whoosh_3.wav",
-      "status": "GENERATED_SYNTH"
+    "suspicious_suspense": {
+      "file": "suspicious_suspense.mp3",
+      "original_name": "( suspicious suspens ) sound effect.mp3",
+      "size_bytes": 111105,
+      "title": "Suspicious Suspense",
+      "situation": "suspense_sneak",
+      "triggers": [
+        "sus",
+        "suspicious",
+        "sneak",
+        "sneaking",
+        "hiding",
+        "behind",
+        "careful",
+        "quiet",
+        "watch out",
+        "secret"
+      ],
+      "max_dur_sec": 1.8,
+      "fade_out_sec": 0.2,
+      "gain": 0.72,
+      "description": "Tense orchestral suspense sting when someone is sneaking or acting sus."
     },
-    {
-      "type": "hit",
-      "file": "sfx/hit_1.wav",
-      "status": "GENERATED_SYNTH"
+    "among_us_ejected": {
+      "file": "among_us_ejected.mp3",
+      "original_name": "Among us (ejected) sound effect.mp3",
+      "size_bytes": 54429,
+      "title": "Among Us Ejected",
+      "situation": "ejected_fail",
+      "triggers": [
+        "ejected",
+        "kicked",
+        "banned",
+        "voted out",
+        "eliminated",
+        "gone",
+        "bye",
+        "impostor"
+      ],
+      "max_dur_sec": 1.6,
+      "fade_out_sec": 0.18,
+      "gain": 0.78,
+      "description": "Classic space ejection warble when a player gets eliminated or kicked."
     },
-    {
-      "type": "hit",
-      "file": "sfx/hit_2.wav",
-      "status": "GENERATED_SYNTH"
+    "among_us_emergency": {
+      "file": "among_us_emergency.mp3",
+      "original_name": "Among us (emergency) sound effect.mp3",
+      "size_bytes": 243549,
+      "title": "Among Us Emergency Alarm",
+      "situation": "emergency_panic",
+      "triggers": [
+        "emergency",
+        "alarm",
+        "alert",
+        "panic",
+        "help",
+        "run",
+        "warning",
+        "police",
+        "cops",
+        "wanted"
+      ],
+      "max_dur_sec": 1.4,
+      "fade_out_sec": 0.15,
+      "gain": 0.78,
+      "description": "Urgent emergency meeting siren for sudden panic, police chases, or chaos."
     },
-    {
-      "type": "hit",
-      "file": "sfx/hit_3.wav",
-      "status": "GENERATED_SYNTH"
+    "among_us_join": {
+      "file": "among_us_join.mp3",
+      "original_name": "Among us (join) sound Effect.mp3",
+      "size_bytes": 34989,
+      "title": "Among Us Lobby Join Pop",
+      "situation": "join_pop",
+      "triggers": [
+        "join",
+        "joined",
+        "hello",
+        "here",
+        "arrived",
+        "spawn",
+        "entered",
+        "welcome"
+      ],
+      "max_dur_sec": 0.9,
+      "fade_out_sec": 0.1,
+      "gain": 0.75,
+      "description": "Clean pop-in chime when a teammate or character suddenly appears."
     },
-    {
-      "type": "boom",
-      "file": "sfx/boom.wav",
-      "status": "GENERATED_SYNTH"
+    "among_us_death_stab": {
+      "file": "among_us_death_stab.mp3",
+      "original_name": "Among us death (stabbing).mp3",
+      "size_bytes": 44229,
+      "title": "Among Us Death Stab",
+      "situation": "death_betrayal",
+      "triggers": [
+        "died",
+        "dead",
+        "death",
+        "stab",
+        "betrayed",
+        "backstab",
+        "rip",
+        "wasted",
+        "nooo"
+      ],
+      "max_dur_sec": 1.25,
+      "fade_out_sec": 0.14,
+      "gain": 0.85,
+      "description": "Dramatic betrayal/death impact sting when the streamer dies suddenly."
     },
-    {
-      "type": "bass_drop",
-      "file": "sfx/bass_drop.wav",
-      "status": "GENERATED_SYNTH"
+    "apple_pay_ding": {
+      "file": "apple_pay_ding.mp3",
+      "original_name": "Apple Pay - sound effect.mp3",
+      "size_bytes": 76623,
+      "title": "Apple Pay Ding",
+      "situation": "money_loot",
+      "triggers": [
+        "money",
+        "cash",
+        "pay",
+        "paid",
+        "apple pay",
+        "dollar",
+        "dollars",
+        "rich",
+        "robux",
+        "vbucks",
+        "buy",
+        "bought",
+        "million",
+        "thousand",
+        "loot"
+      ],
+      "max_dur_sec": 1.1,
+      "fade_out_sec": 0.12,
+      "gain": 0.82,
+      "description": "Crisp Apple Pay confirmation chime for money, loot, donations, or purchases."
     },
-    {
-      "type": "riser",
-      "file": "sfx/riser.wav",
-      "status": "GENERATED_SYNTH"
+    "gta_mission_complete": {
+      "file": "gta_mission_complete.mp3",
+      "original_name": "GTA ( mission complete ) sound effect.mp3",
+      "size_bytes": 272228,
+      "title": "GTA Mission Complete",
+      "situation": "clutch_win",
+      "triggers": [
+        "win",
+        "won",
+        "clutch",
+        "complete",
+        "mission",
+        "passed",
+        "respect",
+        "gg",
+        "victory",
+        "escaped"
+      ],
+      "max_dur_sec": 2.2,
+      "fade_out_sec": 0.25,
+      "gain": 0.75,
+      "description": "Iconic GTA mission passed fanfare when a clutch escape or challenge succeeds."
     },
-    {
-      "type": "pop",
-      "file": "sfx/pop_1.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "pop",
-      "file": "sfx/pop_2.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "pop",
-      "file": "sfx/pop_3.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "click",
-      "file": "sfx/click.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "ding",
-      "file": "sfx/ding.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "swipe",
-      "file": "sfx/swipe.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "record_scratch",
-      "file": "sfx/record_scratch.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "laugh_short",
-      "file": "sfx/laugh_short.wav",
-      "status": "ADDED_EXTERNAL",
-      "note": "Mixkit cartoon laugh, trimmed to first 1.0 s with 150 ms fade-out (44.1 kHz stereo). See LICENSES.md."
-    },
-    {
-      "type": "sad_trombone",
-      "file": "sfx/sad_trombone.wav",
-      "status": "GENERATED_SYNTH",
-      "note": "Crude synthesized version. Replace with a nicer royalty-free clip if you can."
-    },
-    {
-      "type": "crickets",
-      "file": "sfx/crickets.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "heartbeat",
-      "file": "sfx/heartbeat.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "ambient_hum",
-      "file": "sfx/ambient_hum.wav",
-      "status": "GENERATED_SYNTH"
-    },
-    {
-      "type": "air",
-      "file": "sfx/air.wav",
-      "status": "GENERATED_SYNTH"
+    "fahh_meme": {
+      "file": "fahh_meme.mp3",
+      "original_name": "“Fahh” - meme sound effect.mp3",
+      "size_bytes": 110478,
+      "title": "Fahh Meme Shout",
+      "situation": "confusion_shock",
+      "triggers": [
+        "what",
+        "huh",
+        "bro",
+        "wtf",
+        "omg",
+        "no way",
+        "how",
+        "wait",
+        "fahh",
+        "bruh"
+      ],
+      "max_dur_sec": 1.15,
+      "fade_out_sec": 0.12,
+      "gain": 0.85,
+      "description": "Punchy vocal meme reaction for sudden shock, fail, or WTF moments."
     }
-  ]
+  }
 }

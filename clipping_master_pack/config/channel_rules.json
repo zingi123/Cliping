@@ -5,7 +5,9 @@
     "backup_before_delete": "Download anything you want to keep (Google Takeout) before deleting; deletion is permanent. Deleted handles can be taken by others.",
     "banned_channels": "Do not create new channels to evade a ban; it can get the whole Google account closed.",
     "multiple_channels": "Prefer 1 channel per niche. Do NOT post the same clips on several channels. If you run several, give each different clips/hooks/titles/thumbnails; risky clip channels should use a separate Google account.",
-    "account_safety": "Enable 2-Step Verification, verify phone number, check Studio for strikes/issues."
+    "account_safety": "Enable 2-Step Verification, verify phone number, check Studio for strikes/issues.",
+    "meme_insert": false,
+    "sfx_enabled": false
   },
   "posting": {
     "start_per_day": [
@@ -18,7 +20,9 @@
     ],
     "batch": "One 1-2 hour live -> cut 8-9 clips. Spread them over about 3 days (about 3 per day). Alternate sources/streams; do not post 3-5 clips of the same live back to back.",
     "decide_by_analytics": "After 2 weeks look at retention and views; raise volume only if retention is good. Quality over quantity.",
-    "times": "Spread posts across the day (e.g. morning, noon, evening), never all at once."
+    "times": "Spread posts across the day (e.g. morning, noon, evening), never all at once.",
+    "meme_insert": false,
+    "sfx_enabled": false
   },
   "uniqueness": {
     "same_outfit_ok": true,
@@ -30,7 +34,9 @@
       "subtitle style",
       "clip length"
     ],
-    "check": "Place the 9 clips side by side: can you tell them apart from the first 3 seconds?"
+    "check": "Place the 9 clips side by side: can you tell them apart from the first 3 seconds?",
+    "meme_insert": false,
+    "sfx_enabled": false
   },
   "copyright": {
     "risk": "Clips of other people's streams can get Content ID claims, manual takedowns, strikes (3 strikes = channel removed) and 'reused content' demonetization. Editing heavily does NOT make it legal.",
@@ -41,7 +47,9 @@
       "prefer creators with an official clip program"
     ],
     "music": "Reduce/mute copyrighted stream music; use royalty-free music only. No famous songs.",
-    "sfx": "Use only the royalty-free files in assets/sfx or other CC0 / licensed sources."
+    "sfx": "Use only the royalty-free files in assets/sfx or other CC0 / licensed sources.",
+    "meme_insert": false,
+    "sfx_enabled": false
   },
   "title_and_hook_patterns_vidiq": {
     "sample": "10 breakout streamer Shorts (round 2) + 3 earlier analysed Shorts",
@@ -59,6 +67,8 @@
     "titles": "short, emotional/curiosity, often one emoji (6 of 10 in the sample), hashtags in 3 of 10",
     "hook": "first 3 s = the setup/question or a loud reaction (e.g. 'And the winner is...'); start with the payoff or tension, not an intro",
     "captions_not_mandatory": "One breakout clip from a 704-subscriber channel (341K views) used no captions at all: captions help but content/moment matters more.",
-    "caution": "Small sample, descriptive only."
+    "caution": "Small sample, descriptive only.",
+    "meme_insert": false,
+    "sfx_enabled": false
   }
 }

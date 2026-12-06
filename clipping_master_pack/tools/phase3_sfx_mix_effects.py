@@ -98,6 +98,51 @@ def resolve_sfx_assets(pack_root: Path, sfx_manifest: dict, extra_sfx_roots: lis
     return {"by_type": by_type, "missing": missing}
 
 
+
+
+def resolve_meme_assets(pack_root: Path, extra_meme_roots: list[Path] | None = None) -> dict:
+    """Maps trigger -> list of available local PNG meme paths from assets/memes/memes_manifest.json."""
+    pack_root = Path(pack_root)
+    extra_roots = [Path(p) for p in (extra_meme_roots or []) if p]
+    by_trigger: dict[str, list[Path]] = {}
+    all_available: list[Path] = []
+    missing: list[dict] = []
+
+    manifest_path = pack_root / "assets" / "memes" / "memes_manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for entry in manifest.get("files", []):
+            rel_file = entry.get("file", "")
+            status = entry.get("status", "")
+            triggers = list(entry.get("triggers") or ["punchline", "face_reaction"])
+            candidate_rel = rel_file if rel_file.startswith("assets/") else f"assets/{rel_file}"
+            candidates = [pack_root / candidate_rel, pack_root / rel_file]
+            for root in extra_roots:
+                candidates.append(root / candidate_rel)
+                candidates.append(root / Path(rel_file).name)
+            found = next((p for p in candidates if p.exists() and p.is_file()), None)
+            if found:
+                if found not in all_available:
+                    all_available.append(found)
+                for trig in triggers:
+                    by_trigger.setdefault(trig, []).append(found)
+            else:
+                missing.append({
+                    "id": entry.get("id", ""),
+                    "file": rel_file,
+                    "status": status,
+                })
+    else:
+        memes_dir = pack_root / "assets" / "memes"
+        if memes_dir.exists():
+            for p in sorted(memes_dir.glob("*.png")):
+                all_available.append(p)
+                for trig in ("punchline", "face_reaction"):
+                    by_trigger.setdefault(trig, []).append(p)
+
+    return {"by_trigger": by_trigger, "all": all_available, "missing": missing}
+
+
 def _density_allowed_types(sfx_plan: dict, density: str) -> set[str] | None:
     d_cfg = sfx_plan.get("density_presets", {}).get(density, {})
     use_val = d_cfg.get("use", "all")
@@ -303,14 +348,21 @@ def plan_phase3_clip(
             "dur_sec": bw.get("dur_sec", 1.2),
             "sync_sfx": bw.get("sync_sfx", "sad_trombone or record_scratch"),
         })
+    meme_info = resolve_meme_assets(cfg["pack_root"])
     if "meme_insert" in recipe_fx:
         mi = effects_cfg.get("meme_insert", {})
         m_range = mi.get("dur_sec", [0.5, 1.5])
+        on_triggers = list(mi.get("on", ["punchline", "face_reaction"]))
+        moment_name = str(recipe.get("moment") or "punchline")
+        pool = meme_info["by_trigger"].get(moment_name) or meme_info["all"]
+        chosen_meme = str(rng.choice(pool)) if pool else None
         visual_effects.append({
             "type": "meme_insert",
             "at_sec": round(p_sec, 4),
             "dur_sec": round(rng.uniform(float(m_range[0]), float(m_range[1])), 3),
-            "on": mi.get("on", ["punchline", "face_reaction"]),
+            "on": on_triggers,
+            "meme_id": Path(chosen_meme).stem if chosen_meme else None,
+            "meme_asset": chosen_meme,
             "note": mi.get("note", ""),
         })
 
@@ -343,7 +395,9 @@ def plan_phase3_clip(
         "tail_plan": tail_plan,
         "mastering_chain": list(sfx_plan.get("mastering_chain", {}).get("order", [])),
         "target_lufs": float(sfx_plan.get("mix", {}).get("target_lufs", -14.0)),
+        "available_memes_count": len(meme_info["all"]),
         "missing_assets": assets_info["missing"],
+        "missing_meme_assets": meme_info["missing"],
     }
 
 
@@ -505,3 +559,6 @@ def write_phase3_manifest(plan: dict, audio_meta: dict, out_json_path: Path) -> 
     }
     out_json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return out_json_path
+
+
+build_phase3_sfx_wav = render_mixed_audio_wav

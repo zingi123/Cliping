@@ -1,11 +1,24 @@
+from fastapi import UploadFile, File
+from fastapi.responses import Response
+from updater import (
+    get_local_version_info,
+    save_update_config,
+    check_for_updates,
+    download_and_apply_update,
+    apply_update_from_zip_bytes,
+    build_shareable_package,
+    schedule_process_restart,
+)
+
 """Persistent local workspace APIs for AutoClipping Studio + USA Schedule Engine + Hands-Free Automation.
 External Google/YouTube credentials are optional and never faked.
 """
-import os, sqlite3, json, time, uuid, threading, urllib.parse, urllib.request
+import contextlib, os, sqlite3, json, time, uuid, threading, urllib.parse, urllib.request
 import datetime as dt
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from fastapi.responses import HTMLResponse
 
 from automation_engine import (
     AutomationRuleError,
@@ -17,6 +30,12 @@ from automation_engine import (
     get_channel_7day_overview,
     get_channel_api_key,
     get_drive_status,
+    get_live_pipeline_status,
+    clear_processing_cache,
+    list_channel_processing_rows,
+    pause_selected_channels,
+    resume_selected_channels,
+    clear_selected_channels_cache,
     list_api_pools,
     publish_next_scheduled_slot,
     resume_interrupted_jobs,
@@ -50,14 +69,47 @@ from clipping_master_pack.tools.usa_schedule_engine import (
 )
 
 
+from google_verify_service import (
+    delete_youtube_video,
+    ensure_verify_tables,
+    fetch_youtube_studio_metrics,
+    finish_google_oauth_callback,
+    get_verification_status,
+    list_verified_youtube_accounts,
+    set_verification_status,
+    start_google_oauth_popup,
+    update_youtube_channel_description,
+    update_youtube_video_metadata,
+    verify_youtube_api_key_live,
+    verify_youtube_channel_url_live,
+    get_youtube_cookie_status,
+    save_youtube_cookie_content,
+    delete_youtube_cookie,
+    test_youtube_cookie_live,
+)
+
+
 def attach_studio(app, data_dir):
     db = Path(data_dir) / 'studio.sqlite3'
     manifest_dir = Path(data_dir) / 'dry_run_manifests'
 
+    @contextlib.contextmanager
     def conn():
-        c = sqlite3.connect(db)
+        c = sqlite3.connect(db, timeout=30.0)
         c.row_factory = sqlite3.Row
-        return c
+        c.execute('PRAGMA busy_timeout=30000')
+        try:
+            c.execute('PRAGMA journal_mode=WAL')
+        except sqlite3.OperationalError:
+            pass
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
 
     with conn() as c:
         c.executescript("""
@@ -80,12 +132,12 @@ def attach_studio(app, data_dir):
             r = c.execute(q, args).fetchone()
             return dict(r) if r else None
 
-    def yt_search(query, live=False, max_results=15, channel_id=''):
+    def yt_search(query, live=False, max_results=50, channel_id=''):
         with conn() as c:
             key = get_channel_api_key(c, channel_id) if channel_id else os.getenv('YOUTUBE_API_KEY', '').strip()
         if not key:
             raise HTTPException(424, 'Set YOUTUBE_API_KEY or add an API Pool in Studio to enable YouTube discovery.')
-        params = {'part': 'snippet', 'q': query, 'type': 'video', 'maxResults': max_results, 'key': key, 'order': 'viewCount'}
+        params = {'part': 'snippet', 'q': query, 'type': 'video', 'videoDefinition': 'high', 'maxResults': min(50, max(1, int(max_results))), 'key': key, 'order': 'relevance'}
         if live:
             params['eventType'] = 'live'
         url = 'https://www.googleapis.com/youtube/v3/search?' + urllib.parse.urlencode(params)
@@ -179,6 +231,8 @@ def attach_studio(app, data_dir):
                 )
                 x['api_pool'] = bind
                 x['drive_days'] = get_channel_7day_overview(c, x['id'])
+                x['channel_verified'] = get_verification_status(c, 'channel', x['id'])['verified']
+                x['studio_oauth_verified'] = get_verification_status(c, 'channel_oauth', x['id'])['verified']
                 watchers = list_idol_watchers(c, channel_id=x['id'])
                 x['idol_watchers'] = watchers
                 x['idol_watchers_count'] = len(watchers)
@@ -186,10 +240,10 @@ def attach_studio(app, data_dir):
 
     @app.post('/studio-api/channels')
     def channel_add(b: dict):
+        oauth_account_id = str(b.get('oauth_account_id') or '').strip()
+        selected_yt_cid = str(b.get('yt_channel_id') or '').strip()
         url = str(b.get('url', '')).strip()
         kws = b.get('keywords') or []
-        if not ('youtube.com/' in url or 'youtu.be/' in url):
-            raise HTTPException(400, 'Enter a valid YouTube channel URL.')
         if isinstance(kws, str):
             kws = [x.strip() for x in kws.split(',') if x.strip()]
         if not kws:
@@ -199,14 +253,58 @@ def attach_studio(app, data_dir):
             ZoneInfo(tz_name)
         except ZoneInfoNotFoundError as exc:
             raise HTTPException(400, f"Unknown IANA timezone '{tz_name}': {exc}")
+
         cid = uuid.uuid4().hex[:16]
-        name = (str(b.get('name') or '').strip() or url.rstrip('/').split('/')[-1])
         requested_pool_id = (str(b.get('pool_id') or '').strip() or None)
+
         with conn() as c:
+            ensure_verify_tables(c)
+            verified_card = None
+            acct_row = None
+
+            if oauth_account_id:
+                acct_row = c.execute(
+                    'SELECT * FROM verified_google_accounts WHERE id=?',
+                    (oauth_account_id,),
+                ).fetchone()
+                if not acct_row:
+                    raise HTTPException(400, 'Verified Gmail session not found. Please sign in with Gmail again.')
+                discovered = json.loads(acct_row['channels_json'] or '[]')
+                verified_card = next(
+                    (ch for ch in discovered if ch.get('yt_channel_id') == selected_yt_cid),
+                    discovered[0] if discovered else None,
+                )
+                if not verified_card:
+                    raise HTTPException(400, 'Selected YouTube channel is not linked to that Gmail account.')
+                official_name = verified_card['title']
+                official_url = verified_card['channel_url']
+                yt_cid = verified_card['yt_channel_id']
+                handle = verified_card.get('custom_url', '')
+                avatar_url = verified_card.get('avatar_url', '')
+                description = verified_card.get('description', '')
+                owner_email = acct_row['email']
+            else:
+                if not ('youtube.com/' in url or 'youtu.be/' in url):
+                    raise HTTPException(400, 'Sign in with Gmail to select a verified channel (or enter a valid YouTube channel URL).')
+                official_url = url
+                official_name = (str(b.get('name') or '').strip() or url.rstrip('/').split('/')[-1])
+                yt_cid = selected_yt_cid
+                handle = str(b.get('handle') or '').strip()
+                avatar_url = str(b.get('avatar_url') or '').strip()
+                description = str(b.get('description') or '').strip()
+                owner_email = str(b.get('owner_email') or '').strip()
+
             offset, warning = compute_next_channel_offset(c)
             c.execute(
-                'INSERT INTO channels(id,url,name,keywords,language,created,notes,stagger_offset_min) VALUES(?,?,?,?,?,?,?,?)',
-                (cid, url, name, json.dumps(kws), b.get('language', 'English'), time.time(), str(b.get('notes', '')), offset),
+                '''INSERT INTO channels(
+                    id, url, name, keywords, language, created, notes, stagger_offset_min,
+                    yt_channel_id, handle, avatar_url, description, owner_email
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    cid, official_url, official_name, json.dumps(kws),
+                    b.get('language', 'English'), time.time(), str(b.get('notes', '')),
+                    offset, yt_cid, handle, avatar_url, description, owner_email,
+                ),
             )
             c.execute(
                 'INSERT OR REPLACE INTO channel_preferences(channel_id,timezone,volume_unlocked,slots_per_day,slot_times_json) VALUES(?,?,?,?,?)',
@@ -218,6 +316,14 @@ def attach_studio(app, data_dir):
                 c.rollback()
                 raise HTTPException(400, str(exc))
             drive_tree = ensure_channel_drive_tree(c, Path(data_dir), cid)
+
+            if acct_row and verified_card:
+                c.execute('UPDATE verified_google_accounts SET confirmed_by_user=1 WHERE id=?', (oauth_account_id,))
+                token_data = json.loads(Path(acct_row['token_path']).read_text(encoding='utf-8'))
+                save_channel_oauth_token(c, Path(data_dir), cid, token_data)
+                set_verification_status(c, 'channel', cid, True, f"Verified via Gmail: {owner_email}", verified_card)
+                set_verification_status(c, 'channel_oauth', cid, True, f"Studio OAuth: {owner_email}", {'email': owner_email, 'yt_channel_id': yt_cid})
+
             created_watcher = None
             idol_url = str(b.get('idol_url') or '').strip()
             if idol_url:
@@ -237,6 +343,11 @@ def attach_studio(app, data_dir):
         return {
             'id': cid,
             'ok': True,
+            'name': official_name,
+            'handle': handle,
+            'url': official_url,
+            'yt_channel_id': yt_cid,
+            'owner_email': owner_email,
             'stagger_offset_min': offset,
             'timezone': tz_name,
             'warning': warning,
@@ -303,12 +414,21 @@ def attach_studio(app, data_dir):
             raise HTTPException(404, 'Channel not found')
         with conn() as c:
             key = get_channel_api_key(c, cid)
+            bind = c.execute('SELECT oauth_connected FROM channel_api_bindings WHERE channel_id=?', (cid,)).fetchone()
+            has_oauth = bool(bind and bind['oauth_connected'])
         base = {
-            'connected': False,
+            'connected': has_oauth,
             'message': 'Configure YOUTUBE_API_KEY or add an API Pool for public channel statistics.',
             'views': None,
             'subscribers': None,
             'videos': None,
+            'studio': {
+                'oauth_connected': has_oauth,
+                'views_28d': 0 if has_oauth else None,
+                'shares_28d': 0 if has_oauth else None,
+                'watch_time_hours_28d': 0.0 if has_oauth else None,
+                'note': 'Studio OAuth active.' if has_oauth else 'Connect Channel Studio OAuth to unlock 28-day Shares, Watch Time, RPM & Revenue.',
+            },
             'series': [],
             'recent': rows('SELECT * FROM discovery WHERE channel_id=? ORDER BY created DESC LIMIT 8', (cid,)),
         }
@@ -368,7 +488,10 @@ def attach_studio(app, data_dir):
     @app.get('/studio-api/api-pools')
     def api_get_pools():
         with conn() as c:
-            return {'pools': list_api_pools(c), 'max_channels_per_api': 3}
+            pools = list_api_pools(c)
+            for p in pools:
+                p['verification'] = get_verification_status(c, 'api_pool', p['id'])
+            return {'pools': pools, 'max_channels_per_api': 3}
 
     @app.post('/studio-api/api-pools')
     def api_post_pool(b: dict):
@@ -471,6 +594,309 @@ def attach_studio(app, data_dir):
         except AutomationRuleError as exc:
             raise HTTPException(400, str(exc))
 
+    # ---- Live Verification, Real Google OAuth Popup & YouTube Studio Analytics ----
+    @app.post('/studio-api/api-pools/verify-key')
+    def api_verify_raw_key(b: dict):
+        return verify_youtube_api_key_live(str(b.get('youtube_api_key', '')))
+
+    @app.post('/studio-api/api-pools/{pool_id}/verify')
+    def api_verify_existing_pool(pool_id: str):
+        with conn() as c:
+            row = c.execute('SELECT id, youtube_api_key FROM api_pools WHERE id=?', (pool_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, 'API Pool not found')
+            res = verify_youtube_api_key_live(row['youtube_api_key'])
+            audit = set_verification_status(c, 'api_pool', pool_id, res['verified'], res['status_text'], res)
+            return {**res, 'audit': audit}
+
+    @app.post('/studio-api/channels/verify-url')
+    def api_verify_channel_url(b: dict):
+        url = str(b.get('url', '')).strip()
+        pool_id = str(b.get('pool_id') or '').strip()
+        with conn() as c:
+            key = ''
+            if pool_id:
+                prow = c.execute('SELECT youtube_api_key FROM api_pools WHERE id=?', (pool_id,)).fetchone()
+                key = prow['youtube_api_key'] if prow else ''
+            if not key:
+                prow = c.execute("SELECT youtube_api_key FROM api_pools WHERE TRIM(youtube_api_key)!='' LIMIT 1").fetchone()
+                key = prow['youtube_api_key'] if prow else os.getenv('YOUTUBE_API_KEY', '')
+        try:
+            info = verify_youtube_channel_url_live(key, url)
+            return {'ok': True, **info}
+        except Exception as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/channels/{cid}/verify')
+    def api_verify_existing_channel(cid: str):
+        with conn() as c:
+            ch = c.execute('SELECT * FROM channels WHERE id=?', (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, 'Channel not found')
+            ch_dict = dict(ch)
+            key = get_channel_api_key(c, cid)
+            try:
+                binding = c.execute('SELECT oauth_connected FROM channel_api_bindings WHERE channel_id=?', (cid,)).fetchone()
+                if binding and binding['oauth_connected']:
+                    metrics = fetch_youtube_studio_metrics(c, ch_dict, key)
+                    info = metrics['channel']
+                else:
+                    info = verify_youtube_channel_url_live(key, ch_dict['url'])
+                c.execute(
+                    'UPDATE channels SET name=?, yt_channel_id=?, handle=?, avatar_url=?, description=COALESCE(NULLIF(?, ""), description) WHERE id=?',
+                    (
+                        info.get('title') or ch_dict['name'],
+                        info.get('yt_channel_id') or ch_dict.get('yt_channel_id', ''),
+                        info.get('custom_url') or ch_dict.get('handle', ''),
+                        info.get('avatar') or ch_dict.get('avatar_url', ''),
+                        info.get('description', ''),
+                        cid,
+                    ),
+                )
+                audit = set_verification_status(c, 'channel', cid, True, f"Verified: {info['title']}", info)
+                c.commit()
+                return {'ok': True, 'channel': info, 'audit': audit}
+            except Exception as exc:
+                audit = set_verification_status(c, 'channel', cid, False, str(exc))
+                raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/channels/{cid}/sync-youtube')
+    def api_sync_channel_youtube(cid: str):
+        with conn() as c:
+            ch = c.execute('SELECT * FROM channels WHERE id=?', (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, 'Channel not found')
+            ch_dict = dict(ch)
+            key = get_channel_api_key(c, cid)
+            try:
+                metrics = fetch_youtube_studio_metrics(c, ch_dict, key)
+                info = metrics['channel']
+                official_url = f"https://www.youtube.com/channel/{info['yt_channel_id']}" if info.get('yt_channel_id') else ch_dict['url']
+                c.execute(
+                    'UPDATE channels SET name=?, url=?, yt_channel_id=?, handle=?, avatar_url=?, description=? WHERE id=?',
+                    (
+                        info.get('title') or ch_dict['name'],
+                        official_url,
+                        info.get('yt_channel_id') or ch_dict.get('yt_channel_id', ''),
+                        info.get('custom_url') or ch_dict.get('handle', ''),
+                        info.get('avatar') or ch_dict.get('avatar_url', ''),
+                        info.get('description', ch_dict.get('description', '')),
+                        cid,
+                    ),
+                )
+                set_verification_status(c, 'channel', cid, True, f"Synced: {info.get('title') or ch_dict['name']}", info)
+                c.commit()
+                return {'ok': True, 'channel': info, 'metrics': metrics}
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.put('/studio-api/channels/{cid}/description')
+    def api_update_channel_description(cid: str, b: dict):
+        desc = str(b.get('description') or '')
+        with conn() as c:
+            ch = c.execute('SELECT * FROM channels WHERE id=?', (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, 'Channel not found')
+            synced_yt = False
+            yt_note = 'Saved locally.'
+            binding = c.execute('SELECT oauth_connected FROM channel_api_bindings WHERE channel_id=?', (cid,)).fetchone()
+            if binding and binding['oauth_connected']:
+                try:
+                    update_youtube_channel_description(c, cid, desc)
+                    synced_yt = True
+                    yt_note = 'Synced to YouTube Studio!'
+                except Exception as exc:
+                    yt_note = f'Saved locally (YouTube sync skipped: {str(exc)[:90]})'
+            c.execute('UPDATE channels SET description=? WHERE id=?', (desc, cid))
+            c.commit()
+            return {'ok': True, 'description': desc, 'synced_youtube': synced_yt, 'message': yt_note}
+
+    @app.get('/studio-api/oauth/google/youtube-accounts')
+    def api_google_youtube_accounts():
+        with conn() as c:
+            return {'accounts': list_verified_youtube_accounts(c)}
+
+    @app.post('/studio-api/oauth/google/start')
+    def api_google_oauth_start(b: dict, request: Request):
+        base = str(request.base_url).rstrip('/')
+        redirect_uri = f"{base}/studio-api/oauth/google/callback"
+        try:
+            with conn() as c:
+                return start_google_oauth_popup(
+                    c,
+                    Path(data_dir),
+                    redirect_uri=redirect_uri,
+                    purpose=str(b.get('purpose') or 'drive'),
+                    target_channel_id=str(b.get('channel_id') or ''),
+                    root_folder_name=str(b.get('root_folder_name') or 'AutoClipping_Channels'),
+                )
+        except Exception as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get('/studio-api/oauth/google/callback')
+    def api_google_oauth_callback(state: str = '', code: str = '', error: str = ''):
+        if error:
+            return HTMLResponse(f"<h3>Google OAuth Cancelled: {error}</h3><script>window.close();</script>")
+        try:
+            with conn() as c:
+                result = finish_google_oauth_callback(c, Path(data_dir), state=state, code=code)
+            payload_json = json.dumps(result)
+            return HTMLResponse(
+                f"""<!doctype html><html><body style="background:#080B16;color:#fff;font-family:sans-serif;padding:24px;text-align:center">
+                <h2>Google Account Verified</h2>
+                <p>{result['email']}</p>
+                <p>Returning to AutoClipping Studio for confirmation...</p>
+                <script>
+                  if (window.opener) {{
+                    window.opener.postMessage({{ type: 'GOOGLE_OAUTH_VERIFIED', payload: {payload_json} }}, '*');
+                  }}
+                  setTimeout(() => window.close(), 700);
+                </script></body></html>"""
+            )
+        except Exception as exc:
+            return HTMLResponse(f"<h3>OAuth Error: {exc}</h3>")
+
+    @app.get('/studio-api/oauth/google/latest-unconfirmed')
+    def api_google_oauth_latest_unconfirmed(since: float = 0):
+        with conn() as c:
+            ensure_verify_tables(c)
+            row = c.execute(
+                'SELECT * FROM verified_google_accounts WHERE confirmed_by_user=0 AND verified_at > ? ORDER BY verified_at DESC LIMIT 1',
+                (since,),
+            ).fetchone()
+            if not row:
+                return {'pending': None}
+            d = dict(row)
+            try:
+                disc = json.loads(d.get('channels_json') or '[]')
+            except Exception:
+                disc = []
+            return {
+                'pending': {
+                    'account_id': d['id'],
+                    'purpose': d['purpose'],
+                    'email': d['email'],
+                    'display_name': d['display_name'],
+                    'yt_channel_id': d['yt_channel_id'],
+                    'yt_channel_title': d['yt_channel_title'],
+                    'discovered_channels': disc,
+                }
+            }
+
+    @app.post('/studio-api/oauth/google/confirm')
+    def api_google_oauth_confirm(b: dict):
+        acct_id = str(b.get('account_id') or '').strip()
+        purpose = str(b.get('purpose') or 'drive').strip()
+        target_cid = str(b.get('target_channel_id') or '').strip()
+        root_folder = str(b.get('root_folder_name') or 'AutoClipping_Channels').strip()
+        with conn() as c:
+            ensure_verify_tables(c)
+            row = c.execute('SELECT * FROM verified_google_accounts WHERE id=?', (acct_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, 'Verified Google account not found. Please sign in again.')
+            c.execute('UPDATE verified_google_accounts SET confirmed_by_user=1 WHERE id=?', (acct_id,))
+            if purpose == 'drive':
+                st = connect_drive(c, Path(data_dir), account_email=row['email'], root_folder_name=root_folder, connected=True)
+                set_verification_status(c, 'drive', 'primary', True, f"Verified Drive: {row['email']}", dict(row))
+                c.commit()
+                return {'ok': True, 'drive_status': st}
+            if purpose in ('channel', 'discover_channels') and target_cid:
+                token_data = json.loads(Path(row['token_path']).read_text(encoding='utf-8'))
+                try:
+                    save_channel_oauth_token(c, Path(data_dir), target_cid, token_data)
+                except AutomationRuleError as exc:
+                    raise HTTPException(400, str(exc))
+                disc = json.loads(row['channels_json'] or '[]')
+                ch_row = c.execute('SELECT * FROM channels WHERE id=?', (target_cid,)).fetchone()
+                matched_card = None
+                if ch_row and disc:
+                    matched_card = next((x for x in disc if x.get('yt_channel_id') == ch_row['yt_channel_id']), disc[0])
+                if matched_card:
+                    c.execute(
+                        'UPDATE channels SET name=?, url=?, yt_channel_id=?, handle=?, avatar_url=?, description=?, owner_email=? WHERE id=?',
+                        (
+                            matched_card['title'],
+                            matched_card['channel_url'],
+                            matched_card['yt_channel_id'],
+                            matched_card.get('custom_url', ''),
+                            matched_card.get('avatar_url', ''),
+                            matched_card.get('description', ''),
+                            row['email'],
+                            target_cid,
+                        ),
+                    )
+                    set_verification_status(c, 'channel', target_cid, True, f"Verified via Gmail: {row['email']}", matched_card)
+                else:
+                    c.execute('UPDATE channels SET owner_email=? WHERE id=?', (row['email'], target_cid))
+                set_verification_status(c, 'channel_oauth', target_cid, True, f"Studio OAuth: {row['email']}", dict(row))
+                c.commit()
+                return {'ok': True, 'channel_id': target_cid, 'email': row['email']}
+            c.commit()
+            return {'ok': True}
+
+    @app.get('/studio-api/channels/{cid}/studio-analytics')
+    def api_channel_studio_analytics(cid: str):
+        with conn() as c:
+            ch = c.execute('SELECT * FROM channels WHERE id=?', (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, 'Channel not found')
+            key = get_channel_api_key(c, cid)
+            try:
+                return fetch_youtube_studio_metrics(c, dict(ch), key)
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.put('/studio-api/channels/{cid}/videos/{vid}')
+    def api_channel_update_video(cid: str, vid: str, b: dict):
+        with conn() as c:
+            try:
+                return update_youtube_video_metadata(
+                    c,
+                    channel_id=cid,
+                    video_id=vid,
+                    title=str(b.get('title', '')),
+                    description=str(b.get('description', '')),
+                    privacy_status=str(b.get('privacy', 'public')),
+                )
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.delete('/studio-api/channels/{cid}/videos/{vid}')
+    def api_channel_delete_video(cid: str, vid: str):
+        with conn() as c:
+            try:
+                return delete_youtube_video(c, channel_id=cid, video_id=vid)
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.get('/studio-api/youtube-cookie')
+    def api_get_youtube_cookie():
+        with conn() as c:
+            return get_youtube_cookie_status(c, Path(data_dir))
+
+    @app.post('/studio-api/youtube-cookie')
+    def api_save_youtube_cookie(b: dict):
+        with conn() as c:
+            try:
+                status = save_youtube_cookie_content(c, Path(data_dir), str(b.get('content', '')))
+                return {'ok': True, 'cookie': status}
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/youtube-cookie/test')
+    def api_test_youtube_cookie(b: dict | None = None):
+        b = b or {}
+        with conn() as c:
+            try:
+                return test_youtube_cookie_live(c, Path(data_dir), test_url=str(b.get('test_url', '')))
+            except Exception as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.delete('/studio-api/youtube-cookie')
+    def api_delete_youtube_cookie():
+        with conn() as c:
+            return {'ok': True, 'cookie': delete_youtube_cookie(c, Path(data_dir))}
+
     @app.get('/studio-api/styles')
     def style_list():
         return {'styles': rows('SELECT * FROM styles ORDER BY created DESC')}
@@ -501,28 +927,25 @@ def attach_studio(app, data_dir):
         topic = str(b.get('topic') or (kws[int(time.time()) % len(kws)] if kws else '')).strip()
         if not topic:
             raise HTTPException(400, 'This channel has no keywords')
-        cutoff = time.time() - 7 * 86400
         used = {x['video_id'] for x in rows('SELECT video_id FROM used_sources WHERE channel_id=?', (cid,))}
         used.update(x['video_id'] for x in rows('SELECT video_id FROM processed_links WHERE channel_id=?', (cid,)))
-        live = yt_search(topic, True, 15, channel_id=cid)
-        live = [x for x in live if x['video_id'] not in used]
-        kind = 'live'
-        results = live
+        vids = yt_search(topic, False, 50, channel_id=cid)
+        live = yt_search(topic, True, 50, channel_id=cid)
+        seen = set()
+        results = []
+        for x in vids + live:
+            vid = x.get('video_id')
+            if not vid or vid in used or vid in seen:
+                continue
+            seen.add(vid)
+            results.append(x)
+        kind = 'hd_all'
         if not results:
-            all_vids = yt_search(topic, False, 50, channel_id=cid)
-            recent_vids = [
-                x for x in all_vids
-                if x['video_id'] not in used and x.get('published', '') and dt.datetime.fromisoformat(x['published'].replace('Z', '+00:00')).timestamp() >= cutoff
-            ]
-            results = recent_vids or [x for x in all_vids if x['video_id'] not in used]
-            kind = 'video'
-        if not results:
-            return {'topic': topic, 'kind': kind, 'results': [], 'message': 'No eligible sources found. Try another keyword or check your API quota.'}
-        results = results[:12]
+            return {'topic': topic, 'kind': kind, 'results': [], 'message': 'No eligible HD sources found. Try another keyword or check your API quota.'}
         for x in results:
             with conn() as c:
                 c.execute('INSERT INTO discovery VALUES(?,?,?,?,?,?,?,?,?)', (uuid.uuid4().hex[:16], cid, topic, x['creator'], x['video_id'], x['title'], x['url'], x['kind'], time.time()))
-        return {'topic': topic, 'kind': kind, 'results': results, 'message': 'Famous creators & live streams within the last 7 days are prioritized first.'}
+        return {'topic': topic, 'kind': kind, 'results': results, 'message': f'Discovered {len(results)} High-Definition (1080p/4K) videos matching "{topic}".'}
 
     @app.post('/studio-api/sources/{video_id}/select')
     def source_select(video_id: str, b: dict):
@@ -532,6 +955,35 @@ def attach_studio(app, data_dir):
         with conn() as c:
             c.execute('INSERT OR REPLACE INTO used_sources VALUES(?,?,?)', (video_id, cid, time.time()))
         return {'ok': True, 'next': '/', 'source_url': 'https://www.youtube.com/watch?v=' + video_id}
+
+
+
+    @app.get('/studio-api/sfx/library')
+    def sfx_library_api():
+        from emotion_styler import load_sfx_manifest, get_available_sfx_files
+        manifest = load_sfx_manifest()
+        files = get_available_sfx_files()
+        return {
+            'ok': True,
+            'count': len(files),
+            'auto_moment_cut_rule': manifest.get('auto_moment_cut_rule', {}),
+            'effects': manifest.get('effects', {}),
+        }
+
+    @app.post('/studio-api/sfx/slice-yt')
+    def slice_yt_sfx_api(b: dict):
+        from emotion_styler import extract_yt_sfx
+        url = str(b.get('url') or '').strip()
+        name = str(b.get('name') or 'custom_sfx').strip()
+        start_sec = float(b.get('start_sec') or 0.0)
+        duration_sec = float(b.get('duration_sec') or 1.2)
+        if not url:
+            raise HTTPException(400, 'Provide a YouTube URL to extract SFX.')
+        try:
+            wav_p = extract_yt_sfx(url, start_sec, duration_sec, name)
+        except Exception as exc:
+            raise HTTPException(502, f'YT SFX slice failed: {exc}')
+        return {'ok': True, 'sfx_name': wav_p.stem, 'path': str(wav_p)}
 
     @app.get('/studio-api/schedule')
     def schedule_list():
@@ -644,6 +1096,50 @@ def attach_studio(app, data_dir):
         _t = threading.Thread(target=_background_worker_loop, name='autoclip-idol-worker', daemon=True)
         _t.start()
 
+    @app.get('/studio-api/pipeline/live-status')
+    def api_pipeline_live_status():
+        with conn() as c:
+            return get_live_pipeline_status(c)
+
+    @app.get('/studio-api/pipeline/rows')
+    def api_pipeline_rows():
+        with conn() as c:
+            return {'rows': list_channel_processing_rows(c)}
+
+    @app.post('/studio-api/pipeline/pause-selected')
+    def api_pipeline_pause_selected(b: dict):
+        try:
+            with conn() as c:
+                return pause_selected_channels(c, list(b.get('channel_ids') or []))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/pipeline/resume-selected')
+    def api_pipeline_resume_selected(b: dict):
+        try:
+            with conn() as c:
+                return resume_selected_channels(
+                    c,
+                    Path(data_dir),
+                    list(b.get('channel_ids') or []),
+                    link_count=int(b.get('link_count', 1)),
+                )
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/cache/clear-selected')
+    def api_clear_selected_cache(b: dict):
+        try:
+            with conn() as c:
+                return clear_selected_channels_cache(c, Path(data_dir), list(b.get('channel_ids') or []))
+        except AutomationRuleError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/cache/clear')
+    def api_clear_processing_cache():
+        with conn() as c:
+            return clear_processing_cache(c, Path(data_dir))
+
     @app.get('/studio-api/worker/status')
     def api_worker_status():
         with conn() as c:
@@ -730,3 +1226,68 @@ def attach_studio(app, data_dir):
             raise HTTPException(404, str(exc))
         except AutomationRuleError as exc:
             raise HTTPException(400, str(exc))
+
+
+    @app.get('/studio-api/app/version')
+    def api_app_version():
+        return get_local_version_info(Path(__file__).resolve().parent)
+
+    @app.post('/studio-api/app/update-config')
+    def api_app_update_config(b: dict):
+        return save_update_config(
+            Path(__file__).resolve().parent,
+            update_manifest_url=b.get('update_manifest_url'),
+            github_repo=b.get('github_repo'),
+            channel=b.get('channel'),
+        )
+
+    @app.get('/studio-api/app/check-update')
+    def api_app_check_update(manifest_url: str | None = None, github_repo: str | None = None):
+        return check_for_updates(
+            Path(__file__).resolve().parent,
+            manifest_url_override=manifest_url,
+            github_repo_override=github_repo,
+        )
+
+    @app.post('/studio-api/app/apply-update')
+    def api_app_apply_update(b: dict | None = None):
+        payload = b or {}
+        root = Path(__file__).resolve().parent
+        zip_url = str(payload.get('zip_url') or '').strip()
+        if not zip_url:
+            chk = check_for_updates(root)
+            zip_url = str(chk.get('zip_url') or '').strip()
+        if not zip_url:
+            raise HTTPException(400, 'No update ZIP URL available. Configure GitHub Repo / Manifest URL or upload a release ZIP.')
+        try:
+            res = download_and_apply_update(root, zip_url)
+            if payload.get('auto_restart', True):
+                schedule_process_restart(1.2)
+            return res
+        except Exception as exc:
+            raise HTTPException(400, f'Update failed: {exc}')
+
+    @app.post('/studio-api/app/upload-update-zip')
+    async def api_app_upload_update_zip(file: UploadFile = File(...), auto_restart: bool = True):
+        raw = await file.read()
+        try:
+            res = apply_update_from_zip_bytes(Path(__file__).resolve().parent, raw)
+            if auto_restart:
+                schedule_process_restart(1.2)
+            return res
+        except Exception as exc:
+            raise HTTPException(400, f'ZIP update failed: {exc}')
+
+    @app.post('/studio-api/app/export-share-zip')
+    def api_app_export_share_zip(b: dict | None = None):
+        payload = b or {}
+        fname, data = build_shareable_package(
+            Path(__file__).resolve().parent,
+            bump_version=payload.get('version'),
+            changelog=payload.get('changelog'),
+        )
+        return Response(
+            content=data,
+            media_type='application/zip',
+            headers={'Content-Disposition': f'attachment; filename="{fname}"'},
+        )

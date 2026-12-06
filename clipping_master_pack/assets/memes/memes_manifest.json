@@ -1,0 +1,344 @@
+{
+  "version": "1.0",
+  "note": "User-supplied streamer meme reaction overlays used by meme_insert in config/effects.json.",
+  "files": [
+    {
+      "id": "meme_01",
+      "file": "memes/meme_01.png",
+      "source_file": "input_file_0.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_02",
+      "file": "memes/meme_02.png",
+      "source_file": "input_file_1.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_03",
+      "file": "memes/meme_03.png",
+      "source_file": "input_file_2.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_04",
+      "file": "memes/meme_04.png",
+      "source_file": "input_file_3.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_05",
+      "file": "memes/meme_05.png",
+      "source_file": "input_file_4.png",
+      "width": 250,
+      "height": 217,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_06",
+      "file": "memes/meme_06.png",
+      "source_file": "input_file_5.png",
+      "width": 250,
+      "height": 250,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_07",
+      "file": "memes/meme_07.png",
+      "source_file": "input_file_6.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_08",
+      "file": "memes/meme_08.png",
+      "source_file": "input_file_7.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_09",
+      "file": "memes/meme_09.png",
+      "source_file": "input_file_8.png",
+      "width": 250,
+      "height": 222,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_10",
+      "file": "memes/meme_10.png",
+      "source_file": "input_file_9.png",
+      "width": 250,
+      "height": 207,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_11",
+      "file": "memes/meme_11.png",
+      "source_file": "input_file_10.png",
+      "width": 250,
+      "height": 140,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_12",
+      "file": "memes/meme_12.png",
+      "source_file": "input_file_11.png",
+      "width": 205,
+      "height": 250,
+      "aspect_type": "portrait",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_13",
+      "file": "memes/meme_13.png",
+      "source_file": "input_file_12.png",
+      "width": 250,
+      "height": 163,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_14",
+      "file": "memes/meme_14.png",
+      "source_file": "input_file_13.png",
+      "width": 250,
+      "height": 170,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_15",
+      "file": "memes/meme_15.png",
+      "source_file": "input_file_14.png",
+      "width": 250,
+      "height": 160,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_16",
+      "file": "memes/meme_16.png",
+      "source_file": "input_file_15.png",
+      "width": 250,
+      "height": 208,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_17",
+      "file": "memes/meme_17.png",
+      "source_file": "input_file_16.png",
+      "width": 250,
+      "height": 216,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_18",
+      "file": "memes/meme_18.png",
+      "source_file": "input_file_17.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_19",
+      "file": "memes/meme_19.png",
+      "source_file": "input_file_18.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_20",
+      "file": "memes/meme_20.png",
+      "source_file": "input_file_19.png",
+      "width": 150,
+      "height": 150,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_21",
+      "file": "memes/meme_21.png",
+      "source_file": "input_file_20.png",
+      "width": 250,
+      "height": 233,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_22",
+      "file": "memes/meme_22.png",
+      "source_file": "input_file_21.png",
+      "width": 250,
+      "height": 168,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_23",
+      "file": "memes/meme_23.png",
+      "source_file": "input_file_22.png",
+      "width": 250,
+      "height": 204,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_24",
+      "file": "memes/meme_24.png",
+      "source_file": "input_file_23.png",
+      "width": 250,
+      "height": 245,
+      "aspect_type": "landscape",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_25",
+      "file": "memes/meme_25.png",
+      "source_file": "input_file_24.png",
+      "width": 249,
+      "height": 250,
+      "aspect_type": "portrait",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    },
+    {
+      "id": "meme_26",
+      "file": "memes/meme_26.png",
+      "source_file": "input_file_25.png",
+      "width": 250,
+      "height": 250,
+      "aspect_type": "square",
+      "triggers": [
+        "punchline",
+        "face_reaction"
+      ],
+      "status": "ADDED_USER"
+    }
+  ]
+}

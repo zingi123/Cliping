@@ -1,0 +1,140 @@
+{
+  "version": "2.0",
+  "description": "Situation-based emotion caption styling, text symbols, and auto-moment-cut SFX triggers using the 10 custom viral sound effects.",
+  "auto_moment_cut": {
+    "enabled": true,
+    "silence_trim_db": -38,
+    "max_bleed_over_next_moment_sec": 0.08,
+    "min_gap_between_sfx_sec": 1.6,
+    "fade_in_sec": 0.015,
+    "fade_out_sec": 0.14
+  },
+  "default_plain": {
+    "font": "Montserrat ExtraBold",
+    "primary_color": "&H00FFFFFF",
+    "active_color": "&H0000E6FF",
+    "outline_color": "&H00000000",
+    "outline_px": 9,
+    "animation": "word_pop",
+    "prefix": "",
+    "suffix": "",
+    "sfx": null
+  },
+  "situations": {
+    "rage_gun_action": {
+      "font": "Anton",
+      "primary_color": "&H004B2AFF",
+      "active_color": "&H004B2AFF",
+      "outline_px": 10,
+      "animation": "rage_shake",
+      "suffix": "!!!!!",
+      "sfx": "gun_reload_shot",
+      "max_dur_sec": 1.35,
+      "zoom_punch": true
+    },
+    "death_betrayal": {
+      "font": "Archivo Black",
+      "primary_color": "&H004B2AFF",
+      "active_color": "&H003B5CFF",
+      "outline_px": 10,
+      "animation": "rage_shake",
+      "censor_token": "*####*",
+      "suffix": "!!!!!",
+      "sfx": "among_us_death_stab",
+      "max_dur_sec": 1.25,
+      "zoom_punch": true
+    },
+    "emergency_panic": {
+      "font": "Anton",
+      "primary_color": "&H003B5CFF",
+      "active_color": "&H0000E6FF",
+      "outline_px": 10,
+      "animation": "rage_shake",
+      "suffix": "!!!!!",
+      "sfx": "among_us_emergency",
+      "max_dur_sec": 1.4,
+      "zoom_punch": true
+    },
+    "confusion_shock": {
+      "font": "Bangers",
+      "primary_color": "&H0000E6FF",
+      "active_color": "&H00EED322",
+      "outline_px": 9,
+      "animation": "tilt_pop",
+      "suffix": "?!?!",
+      "sfx": "fahh_meme",
+      "max_dur_sec": 1.15,
+      "zoom_punch": false
+    },
+    "money_loot": {
+      "font": "Bebas Neue",
+      "primary_color": "&H0076E600",
+      "active_color": "&H0000D7FF",
+      "outline_px": 9,
+      "animation": "bounce_up",
+      "prefix": "$$$ ",
+      "suffix": " $$$$",
+      "sfx": "apple_pay_ding",
+      "max_dur_sec": 1.1,
+      "zoom_punch": false
+    },
+    "clutch_win": {
+      "font": "Montserrat ExtraBold",
+      "primary_color": "&H0000D7FF",
+      "active_color": "&H0076E600",
+      "outline_px": 9,
+      "animation": "bounce_up",
+      "suffix": "!!!!!",
+      "sfx": "gta_mission_complete",
+      "max_dur_sec": 2.2,
+      "zoom_punch": true
+    },
+    "ejected_fail": {
+      "font": "Bangers",
+      "primary_color": "&H00C084FC",
+      "active_color": "&H004B2AFF",
+      "outline_px": 9,
+      "animation": "tilt_pop",
+      "suffix": "?!?!",
+      "sfx": "among_us_ejected",
+      "max_dur_sec": 1.6,
+      "zoom_punch": false
+    },
+    "suspense_sneak": {
+      "font": "Poppins",
+      "primary_color": "&H00C0AEA0",
+      "active_color": "&H00FDC593",
+      "outline_px": 7,
+      "animation": "slow_fade",
+      "prefix": "*",
+      "suffix": "* zzzz",
+      "sfx": "suspicious_suspense",
+      "max_dur_sec": 1.8,
+      "zoom_punch": false
+    },
+    "love_moment": {
+      "font": "Permanent Marker",
+      "primary_color": "&H009948EC",
+      "active_color": "&H00FFFFFF",
+      "outline_px": 8,
+      "animation": "slide_in",
+      "prefix": "\"",
+      "suffix": "\"",
+      "sfx": "love_moment",
+      "max_dur_sec": 2.2,
+      "zoom_punch": false
+    },
+    "join_pop": {
+      "font": "Montserrat ExtraBold",
+      "primary_color": "&H00EED322",
+      "active_color": "&H00FFFFFF",
+      "outline_px": 8,
+      "animation": "word_pop",
+      "prefix": "\"",
+      "suffix": "\"",
+      "sfx": "among_us_join",
+      "max_dur_sec": 0.9,
+      "zoom_punch": false
+    }
+  }
+}

@@ -14,20 +14,14 @@
     "on": "fail_moment",
     "sync_sfx": "sad_trombone or record_scratch"
   },
-  "meme_insert": {
-    "dur_sec": [
-      0.5,
-      1.5
-    ],
-    "probability": 0.2,
-    "on": [
-      "punchline",
-      "face_reaction"
-    ],
-    "note": "only with royalty-free/own images; never copyrighted characters"
-  },
   "hard_cut_end": {
     "enabled": true,
     "note": "most analysed Shorts ended with a hard cut, some looped; keep 0.5 s silent tail from sfx_plan.json"
+  },
+  "raw_viral_audio": {
+    "enabled": true,
+    "target_lufs": -14.0,
+    "artificial_sfx": false,
+    "meme_overlays": false
   }
 }

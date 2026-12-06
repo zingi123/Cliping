@@ -151,11 +151,38 @@ def export(b:dict):
    if words:
     (DATA/(job+'.vtt')).write_text(subtitles.write_track(subtitles.parse_track((DATA/srt).read_text(encoding='utf-8'),allow_overlap=True),'vtt',allow_overlap=True),encoding='utf-8')
    if plan:styling.append_ass(DATA/ass,plan,dur)
-   fc=g2+f';[base]ass={ass}[v]'
-   af,amap=plan.audio(dur) if plan else (None,None)
-   if af:fc+=';'+af
-   state[job].update(message='Rendering vertical clip with '+style+' captions' if words else 'Rendering vertical clip')
-   base=['ffmpeg','-y','-v','error','-ss',str(start),'-t',str(end-start),'-i',str(src),*(plan.inputs if plan else []),'-filter_complex',fc,'-map','[v]','-map',amap or '0:a?','-t',str(dur),'-c:a','aac','-b:a','160k','-movflags','+faststart']
+   from zongi_clip_mixer import build_clip_mix_and_effects, apply_video_effects_filter
+   mix_bundle=build_clip_mix_and_effects(
+       work_dir=DATA/'mix_cache',
+       job_id=job,
+       src_path=Path(src),
+       start_sec=start,
+       duration_sec=dur,
+       words=words,
+       style_id=style,
+       anim_id=b.get('caption_anim') or 'highlight',
+       sfx_density=b.get('sfx_density'),
+       enable_music=bool(b.get('music')) if b.get('music') is not None else (bool(plan and plan.music)),
+       extra_effects=list(b.get('effects') or []),
+       seed=int(b.get('seed') or (abs(hash(job)) % 90000 + 1)),
+   )
+   (DATA/(job+'.mix.json')).write_text(json.dumps({'cues':mix_bundle['cues'],'animation':mix_bundle['animation_id'],'audio':mix_bundle['audio'],'sfx_events':mix_bundle['phase3'].get('sfx_events',[]),'visual_effects':mix_bundle['phase3'].get('visual_effects',[])},indent=2),encoding='utf-8')
+   v_with_ass='[vass]'
+   _meme_raw=b.get('meme_image')
+   _meme_p=styling.asset_path(DATA,_meme_raw,'image') if isinstance(_meme_raw,str) and _meme_raw.isalnum() else (Path(_meme_raw) if _meme_raw and Path(str(_meme_raw)).is_file() else None)
+   _vfx_list=mix_bundle['phase3'].get('visual_effects',[])
+   _auto_memes=[(i,Path(fx['meme_asset'])) for i,fx in enumerate(_vfx_list) if fx.get('type')=='meme_insert' and fx.get('meme_asset') and Path(str(fx['meme_asset'])).is_file()]
+   _resolved_memes=[(0,_meme_p)] if _meme_p else (_auto_memes or None)
+   v_fx_snippet,v_final_label=apply_video_effects_filter(v_with_ass,width,height,dur,_vfx_list,meme_inputs=_resolved_memes)
+   fc=g2+f';[base]ass={ass}{v_with_ass}'
+   if v_fx_snippet:fc+=';'+v_fx_snippet
+   mix_wav=mix_bundle['wav_path']
+   in_count=sum(1 for x in (plan.inputs if plan else []) if x=='-i')
+   sfx_idx=1+in_count
+   fc+=f';[{sfx_idx}:a]aresample=48000,apad=pad_dur=0.5,atrim=0:{dur:.3f},asetpts=PTS-STARTPTS[aout]'
+   amap='[aout]'
+   state[job].update(message='Rendering vertical clip with SFX & '+style+' captions' if words else 'Rendering vertical clip with SFX')
+   base=['ffmpeg','-y','-v','error','-ss',str(start),'-t',str(end-start),'-i',str(src),*(plan.inputs if plan else []),'-i',mix_wav,'-filter_complex',fc,'-map',v_final_label,'-map',amap,'-t',str(dur),'-c:a','aac','-b:a','160k','-movflags','+faststart']
    if fps:base+=['-r',str(fps),'-fps_mode','cfr']
    for encoder in encoders.h264(cq=20,x264_preset='fast',nv_preset='p5'):
     r=subprocess.run(base+encoder+['-pix_fmt','yuv420p',str(out)],capture_output=True,text=True,cwd=str(DATA))
@@ -437,6 +464,8 @@ def live_render(sess,start,dur,why,chat_feature):
        'aspect':o.get('aspect','vertical'),'resolution':o.get('resolution',1080),'fps':o.get('fps',0),'title':title,'post_caption':title,'cam':o['cam'],'game':o['game'],'top':o.get('top',.32),'words':words,'features':feats,'weights_used':W,'creator':o.get('creator')}
  for k in styling.KEYS+brands.KEYS+hooks.KEYS:
   if o.get(k) not in (None,''):body[k]=o[k]
+ for k in ('sfx_density','effects','seed','meme_image'):
+  if o.get(k) not in (None,'',[]):body[k]=o[k]
  lap('score')
  ej=export(body)['job']
  while state.get(ej,{}).get('status')=='running':time.sleep(.3)

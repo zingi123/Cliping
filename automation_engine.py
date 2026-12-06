@@ -13,7 +13,9 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import time
 import urllib.parse
 import urllib.request
@@ -21,7 +23,6 @@ import uuid
 from pathlib import Path
 
 from clipping_master_pack.tools.pick_combo import make_batch
-from clipping_master_pack.tools.phase3_sfx_mix_effects import plan_phase3_clip
 from clipping_master_pack.tools.usa_schedule_engine import (
     DEFAULT_SLOT_TIMES,
     REVIEW_CHECK_KEYS,
@@ -36,6 +37,17 @@ MAX_CHANNELS_PER_API_HARD_LIMIT = 3
 SLOT_NAMES = ("first", "second", "third")
 TRIO_LAYOUTS = ("split_50", "game_big", "cam_bottom")
 RETRY_DELAY_SECONDS = 15 * 60
+
+
+from google_verify_service import (
+    ensure_verify_tables,
+    get_verification_status,
+    upload_file_to_real_drive,
+)
+
+
+class PipelinePausedError(RuntimeError):
+    """Raised immediately when the user pauses a running channel job from the processing table."""
 
 
 class AutomationRuleError(ValueError):
@@ -81,6 +93,18 @@ def run_automation_migrations(conn: sqlite3.Connection) -> None:
     for col, ddl in extra_sched_cols.items():
         if col not in existing_sched_cols:
             conn.execute(f"ALTER TABLE schedule ADD COLUMN {col} {ddl}")
+
+    existing_ch_cols = {r[1] for r in conn.execute("PRAGMA table_info(channels)").fetchall()}
+    extra_ch_cols = {
+        "yt_channel_id": "TEXT NOT NULL DEFAULT ''",
+        "handle": "TEXT NOT NULL DEFAULT ''",
+        "avatar_url": "TEXT NOT NULL DEFAULT ''",
+        "description": "TEXT NOT NULL DEFAULT ''",
+        "owner_email": "TEXT NOT NULL DEFAULT ''",
+    }
+    for col, ddl in extra_ch_cols.items():
+        if col not in existing_ch_cols:
+            conn.execute(f"ALTER TABLE channels ADD COLUMN {col} {ddl}")
 
     conn.executescript(
         """
@@ -152,6 +176,10 @@ def run_automation_migrations(conn: sqlite3.Connection) -> None:
             stage TEXT NOT NULL DEFAULT 'queued',
             status_message TEXT NOT NULL DEFAULT '',
             state_json TEXT NOT NULL DEFAULT '{}',
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            current_point INTEGER NOT NULL DEFAULT 1,
+            started_at REAL NOT NULL DEFAULT 0,
+            stage_timings_json TEXT NOT NULL DEFAULT '{}',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         );
@@ -169,6 +197,16 @@ def run_automation_migrations(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO drive_connection(id, connected, account_email, root_folder_name, mode, updated_at) VALUES(1, 0, '', 'AutoClipping_Channels', 'oauth_or_mirror', 0)"
     )
+    existing_pj_cols = {r[1] for r in conn.execute("PRAGMA table_info(pipeline_jobs)").fetchall()}
+    pj_extra_cols = {
+        "progress_percent": "INTEGER NOT NULL DEFAULT 0",
+        "current_point": "INTEGER NOT NULL DEFAULT 1",
+        "started_at": "REAL NOT NULL DEFAULT 0",
+        "stage_timings_json": "TEXT NOT NULL DEFAULT '{}'",
+    }
+    for col, ddl in pj_extra_cols.items():
+        if col not in existing_pj_cols:
+            conn.execute(f"ALTER TABLE pipeline_jobs ADD COLUMN {col} {ddl}")
     conn.commit()
 
 
@@ -375,17 +413,24 @@ def get_channel_api_key(conn: sqlite3.Connection, channel_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 def get_drive_status(conn: sqlite3.Connection, data_dir: Path) -> dict:
+    ensure_verify_tables(conn)
     row = dict(conn.execute("SELECT * FROM drive_connection WHERE id=1").fetchone())
-    env_oauth = bool(os.getenv("GOOGLE_CLIENT_ID", "").strip() and os.getenv("GOOGLE_CLIENT_SECRET", "").strip())
-    connected = bool(row["connected"]) or env_oauth
+    ver_acct = conn.execute(
+        "SELECT email, display_name, confirmed_by_user FROM verified_google_accounts WHERE purpose='drive' AND confirmed_by_user=1 ORDER BY verified_at DESC LIMIT 1"
+    ).fetchone()
+    oauth_verified = bool(ver_acct)
+    connected = bool(row["connected"]) and oauth_verified
+    email = (ver_acct["email"] if ver_acct else row.get("account_email")) or ""
     mirror_root = Path(data_dir) / "gdrive_mirror" / _safe_folder_name(row.get("root_folder_name") or "AutoClipping_Channels")
     return {
         "connected": connected,
-        "account_email": row.get("account_email") or ("env-oauth@google.com" if env_oauth else ""),
+        "oauth_verified": oauth_verified,
+        "account_email": email,
+        "display_name": ver_acct["display_name"] if ver_acct else "",
         "root_folder_name": row.get("root_folder_name") or "AutoClipping_Channels",
-        "mode": "google_drive_oauth" if env_oauth else row.get("mode", "drive_sync_workspace"),
+        "mode": "google_drive_oauth_verified" if oauth_verified else "unverified",
         "mirror_root": str(mirror_root),
-        "alert": None if connected else "Google Drive is NOT connected. Connect Google Drive first before creating or uploading channel videos.",
+        "alert": None if connected else "Google Drive is NOT OAuth-verified! Click 'Connect Google Drive' and approve via Google popup.",
     }
 
 
@@ -504,14 +549,16 @@ def _parse_iso_ts(iso_str: str) -> float:
         return 0.0
 
 
-def _yt_api_search(api_key: str, query: str, live: bool = False, published_after_iso: str | None = None, max_results: int = 15) -> list[dict]:
+def _yt_api_search(api_key: str, query: str, live: bool = False, published_after_iso: str | None = None, max_results: int = 50) -> list[dict]:
+    """Discovers up to max API batch (50/page) of High-Definition (1080p/2K/4K) videos matching content keywords."""
     params = {
         "part": "snippet",
         "q": query,
         "type": "video",
-        "maxResults": max_results,
+        "videoDefinition": "high",
+        "maxResults": min(50, max(1, int(max_results))),
         "key": api_key,
-        "order": "viewCount",
+        "order": "relevance",
     }
     if live:
         params["eventType"] = "live"
@@ -524,6 +571,7 @@ def _yt_api_search(api_key: str, query: str, live: bool = False, published_after
 
     out = []
     channel_ids = []
+    video_ids = []
     for item in payload.get("items", []):
         vid = item.get("id", {}).get("videoId")
         if not vid:
@@ -532,6 +580,7 @@ def _yt_api_search(api_key: str, query: str, live: bool = False, published_after
         ch_id = sn.get("channelId", "")
         if ch_id:
             channel_ids.append(ch_id)
+        video_ids.append(vid)
         out.append(
             {
                 "video_id": vid,
@@ -542,9 +591,34 @@ def _yt_api_search(api_key: str, query: str, live: bool = False, published_after
                 "published_ts": _parse_iso_ts(sn.get("publishedAt", "")),
                 "url": f"https://www.youtube.com/watch?v={vid}",
                 "kind": "live" if live else "video",
+                "definition": "hd",
+                "view_count": 0,
                 "subscribers": 0,
             }
         )
+
+    if video_ids:
+        try:
+            vp = {"part": "contentDetails,statistics", "id": ",".join(sorted(set(video_ids))[:50]), "key": api_key}
+            with urllib.request.urlopen("https://www.googleapis.com/youtube/v3/videos?" + urllib.parse.urlencode(vp), timeout=15) as resp:
+                vdata = json.loads(resp.read().decode("utf-8"))
+            vmeta = {
+                x["id"]: (
+                    (x.get("contentDetails") or {}).get("definition", "hd"),
+                    int((x.get("statistics") or {}).get("viewCount", 0)),
+                )
+                for x in vdata.get("items", [])
+            }
+            for row in out:
+                defn, views = vmeta.get(row["video_id"], ("hd", 0))
+                row["definition"] = defn
+                row["view_count"] = views
+            # Keep only High-Definition (HD / 1080p / 4K) high-graphic videos
+            hd_only = [r for r in out if r.get("definition") == "hd"]
+            if hd_only:
+                out = hd_only
+        except Exception:
+            pass
 
     if channel_ids:
         try:
@@ -557,7 +631,7 @@ def _yt_api_search(api_key: str, query: str, live: bool = False, published_after
         except Exception:
             pass
 
-    out.sort(key=lambda x: (x.get("subscribers", 0), x.get("published_ts", 0.0)), reverse=True)
+    out.sort(key=lambda x: (x.get("definition") == "hd", x.get("view_count", 0), x.get("subscribers", 0)), reverse=True)
     return out
 
 
@@ -614,16 +688,12 @@ def discover_eligible_links(
             raise AutomationRuleError(
                 f"No YouTube API Key assigned to channel '{ch['name']}'. Click '+ Add API Pool' first."
             )
-        query_runner = lambda q, live, after: _yt_api_search(api_key, q, live=live, published_after_iso=after, max_results=20)
+        query_runner = lambda q, live, after: _yt_api_search(api_key, q, live=live, published_after_iso=after, max_results=50)
 
-    seven_days_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
-    seven_days_iso = seven_days_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
-
+    # Unrestricted all-time HD content discovery across every saved channel keyword (live & regular uploads)
     tiers = [
-        (True, seven_days_iso),
-        (False, seven_days_iso),
-        (True, None),
         (False, None),
+        (True, None),
     ]
 
     for live_flag, after_iso in tiers:
@@ -641,8 +711,6 @@ def discover_eligible_links(
             for item in candidates:
                 vid = item.get("video_id")
                 if not vid or vid in used_ids:
-                    continue
-                if after_iso and item.get("published_ts", 0) and item["published_ts"] < seven_days_ago.timestamp():
                     continue
                 used_ids.add(vid)
                 picked.append(item)
@@ -743,13 +811,62 @@ def _build_usa_seo_metadata(
             },
             "vocal_priority_audio_filter": {
                 "enabled": True,
-                "suppress_bg_music_db": -12.0,
+                "mode": "raw_streamer_audio_only",
                 "target_lufs": -14.0,
-                "sfx_plan": phase3_plan.get("timeline", []),
+                "artificial_sfx": False,
+                "meme_overlays": False,
             },
         },
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
+
+
+def _download_real_source_video(source_url: str, work_dir: Path, video_id: str) -> Path:
+    """Downloads the real YouTube video/VOD using ytdl.YDL. Raises AutomationRuleError on failure (NO black-screen fallback)."""
+    from ytdl import YDL
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for f in work_dir.glob(f"{video_id}.*"):
+        if f.suffix.lower() in (".mp4", ".mkv", ".webm") and f.stat().st_size > 50_000:
+            return f
+
+    out_tmpl = str(work_dir / f"{video_id}.%(ext)s")
+    opts = {
+        "format": "bestvideo[height>=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+        "outtmpl": out_tmpl,
+        "merge_output_format": "mp4",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+    }
+    try:
+        with YDL(opts) as ydl:
+            ydl.download([source_url])
+    except Exception as exc:
+        raise AutomationRuleError(f"Real video download failed for {source_url}: {exc}") from exc
+
+    downloaded = [
+        f for f in work_dir.glob(f"{video_id}.*")
+        if f.suffix.lower() in (".mp4", ".mkv", ".webm") and f.stat().st_size > 50_000
+    ]
+    if not downloaded:
+        raise AutomationRuleError(f"Downloaded video file missing or empty for {source_url}.")
+    return downloaded[0]
+
+
+def _probe_video_info(video_path: Path) -> tuple[float, int, int]:
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,duration:format=duration",
+        "-of", "json", str(video_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    data = json.loads(res.stdout or "{}")
+    st = (data.get("streams") or [{}])[0]
+    w = int(st.get("width") or 1920)
+    h = int(st.get("height") or 1080)
+    dur = float(st.get("duration") or (data.get("format") or {}).get("duration") or 60.0)
+    return max(5.0, dur), w, h
 
 
 def _write_clip_package_files(
@@ -757,15 +874,536 @@ def _write_clip_package_files(
     slot_name: str,
     metadata: dict,
 ) -> tuple[Path, Path]:
+    """Renders a REAL vertical gaming clip from the downloaded YouTube video + overlays + SFX."""
+    from facecam_detect import detect as detect_facecam
+    from highlights import rank as rank_highlights
+    from layouts import render_graph
+    from zongi_clip_mixer import apply_video_effects_filter, build_clip_mix_and_effects
+
+    if not shutil.which("ffmpeg"):
+        raise AutomationRuleError("FFmpeg is not installed or not in PATH. Cannot render real video clips.")
+
     day_dir.mkdir(parents=True, exist_ok=True)
     video_path = day_dir / f"{slot_name}.mp4"
     meta_path = day_dir / f"{slot_name}.json"
 
-    if not video_path.exists():
-        ftyp_box = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
-        video_path.write_bytes(ftyp_box)
+    source_url = metadata.get("source_url", "")
+    source_vid = metadata.get("source_video_id", "src")
+    cache_dir = day_dir.parent.parent / "_source_cache"
+    real_src = _download_real_source_video(source_url, cache_dir, source_vid)
+
+    total_dur, src_w, src_h = _probe_video_info(real_src)
+    clip_len = min(float(metadata.get("duration_sec") or 34.0), max(10.0, total_dur - 1.0))
+
+    slot_idx = max(0, int(metadata.get("slot_order", 1)) - 1)
+    try:
+        spots = rank_highlights(str(real_src), total_dur, count=3, length=clip_len)
+    except Exception:
+        spots = []
+
+    peak_offset_sec = None
+    if slot_idx < len(spots):
+        spot = spots[slot_idx]
+        start_sec = float(spot["start"])
+        if spot.get("peak_sec") is not None:
+            peak_offset_sec = max(0.5, float(spot["peak_sec"]) - start_sec)
+        metadata["hype_reason"] = spot.get("reason", "")
+        metadata["hype_score"] = spot.get("score", 0)
+    else:
+        span = max(0.0, total_dur - clip_len)
+        start_sec = round((span / 3.0) * slot_idx, 2)
+
+    rs = metadata.get("render_settings") or {}
+    requested_layout = rs.get("layout") or "split_50"
+    if requested_layout not in ("split_50", "game_big", "cam_bottom", "blur"):
+        requested_layout = "split_50"
+
+    has_facecam = False
+    cam_rect = (0, 0, max(2, src_w // 4), max(2, src_h // 4))
+    try:
+        fc = detect_facecam(str(real_src))
+        if fc and fc.get("found") and isinstance(fc.get("cam"), dict):
+            c = fc["cam"]
+            cx = max(0, min(src_w - 4, int(round(float(c.get("x", 0)) * src_w)) // 2 * 2))
+            cy = max(0, min(src_h - 4, int(round(float(c.get("y", 0)) * src_h)) // 2 * 2))
+            cw = max(4, min(src_w - cx, int(round(float(c.get("w", 0.25)) * src_w)) // 2 * 2))
+            ch = max(4, min(src_h - cy, int(round(float(c.get("h", 0.25)) * src_h)) // 2 * 2))
+            if cw >= 40 and ch >= 40:
+                cam_rect = (cx, cy, cw, ch)
+                has_facecam = True
+        elif fc and fc.get("rect"):
+            cam_rect = tuple(fc["rect"])
+            has_facecam = True
+    except Exception:
+        has_facecam = False
+
+    game_rect = (0, 0, src_w, src_h)
+    effective_layout = requested_layout if has_facecam else "blur"
+    metadata["detected_facecam"] = has_facecam
+    metadata["effective_layout"] = effective_layout
+    if has_facecam:
+        metadata["facecam_rect"] = list(cam_rect)
+
+    layout_graph = render_graph(effective_layout, [cam_rect, game_rect], width=1080, height=1920)
+
+    moment_bounds = [
+        round(float(s["start"]) - start_sec, 3)
+        for s in spots
+        if start_sec < float(s.get("start", 0.0)) < start_sec + clip_len
+    ]
+    mix_info = build_clip_mix_and_effects(
+        work_dir=day_dir / "_mix_work",
+        job_id=f"{slot_name}_{abs(hash((source_vid, slot_name))) % 9999}",
+        duration_sec=clip_len,
+        words=None,
+        style_id=rs.get("subtitle_style") or "montserrat_pop",
+        anim_id=rs.get("animation") or "word_pop",
+        extra_effects=list(rs.get("effects") or []),
+        seed=abs(hash((slot_name, source_vid))) % 90000 + 1,
+        peak_offset_sec=peak_offset_sec,
+        moment_timestamps=moment_bounds,
+    )
+    vfx_list = mix_info.get("phase3", {}).get("visual_effects", [])
+    metadata["phase3_audio_master"] = mix_info.get("audio", {})
+    metadata["visual_effects_plan"] = vfx_list
+    metadata["clip_start_sec"] = start_sec
+    metadata["clip_duration_sec"] = clip_len
+
+    v_fx_snip, v_out_lbl = apply_video_effects_filter(
+        "[base]", 1080, 1920, clip_len, vfx_list
+    )
+
+    tmp_mp4 = day_dir / f".{slot_name}.tmp.mp4"
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-ss", f"{start_sec:.2f}", "-t", f"{clip_len:.2f}",
+        "-i", str(real_src),
+    ]
+
+    if v_fx_snip:
+        full_filter = f"{layout_graph};{v_fx_snip}"
+        final_v = v_out_lbl
+    else:
+        full_filter = layout_graph
+        final_v = "[base]"
+
+    has_sfx = bool(mix_info.get("wav_path") and Path(mix_info["wav_path"]).exists())
+    if has_sfx:
+        cmd += ["-i", str(mix_info["wav_path"])]
+        full_filter += ";[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[orig_a];[1:a]volume=0.90[sfx_a];[orig_a][sfx_a]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+        cmd += ["-filter_complex", full_filter, "-map", final_v, "-map", "[aout]"]
+    else:
+        cmd += ["-filter_complex", full_filter, "-map", final_v, "-map", "0:a?", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
+
+    tmp_mp4.unlink(missing_ok=True)
+    from encoders import h264 as pick_h264_encoders
+    enc_candidates = pick_h264_encoders(cq=20, x264_preset="veryfast", nv_preset="p4")
+    res = None
+    for enc_args in enc_candidates:
+        tmp_mp4.unlink(missing_ok=True)
+        attempt_cmd = list(cmd) + list(enc_args) + [
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-shortest",
+            str(tmp_mp4),
+        ]
+        res = subprocess.run(attempt_cmd, capture_output=True, text=True, timeout=180)
+        if res.returncode == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size >= 10_000:
+            break
+    if res is None or res.returncode != 0 or not tmp_mp4.exists() or tmp_mp4.stat().st_size < 10_000:
+        tmp_mp4.unlink(missing_ok=True)
+        err_msg = (res.stderr[:220] if res else "unknown error")
+        raise AutomationRuleError(f"FFmpeg render failed for {slot_name}: {err_msg}")
+
+    tmp_mp4.replace(video_path)
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
     return video_path, meta_path
+
+
+PIPELINE_POINT_LABELS = {
+    1: "Point 01 · Watch Idol / Discover Source",
+    2: "Point 02 · Trio Clip & SEO (First, Second, Third)",
+    3: "Point 03 · Drive Day 1–7 Storage",
+    4: "Point 04 · USA Auto-Publish Queue",
+    5: "Point 05 · Auto-Cleanup & Ready",
+}
+
+
+def _update_pipeline_progress(
+    conn: sqlite3.Connection,
+    job_id: str,
+    *,
+    point: int,
+    percent: int,
+    stage: str,
+    message: str,
+    timings: dict[str, float] | None = None,
+    completed_links: int | None = None,
+    state_json: str | None = None,
+) -> None:
+    now = time.time()
+    pt = max(1, min(5, int(point)))
+    pct = max(0, min(100, int(percent)))
+    sets = [
+        "current_point=?",
+        "progress_percent=?",
+        "stage=?",
+        "status_message=?",
+        "updated_at=?",
+    ]
+    params: list = [pt, pct, stage, message, now]
+    if timings is not None:
+        sets.append("stage_timings_json=?")
+        params.append(json.dumps({k: round(float(v), 2) for k, v in timings.items()}))
+    if completed_links is not None:
+        sets.append("completed_links=?")
+        params.append(int(completed_links))
+    if state_json is not None:
+        sets.append("state_json=?")
+        params.append(state_json)
+    params.append(job_id)
+    conn.execute(f"UPDATE pipeline_jobs SET {', '.join(sets)} WHERE id=?", tuple(params))
+    conn.commit()
+
+
+def get_live_pipeline_status(conn: sqlite3.Connection) -> dict:
+    has_pj = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_jobs'").fetchone()
+    if not has_pj:
+        return {
+            "active": False,
+            "job_id": None,
+            "channel_id": None,
+            "channel_name": None,
+            "stage": "idle",
+            "current_point": 0,
+            "point_label": "Ready · Click Run & Track Pipeline",
+            "progress_percent": 0,
+            "elapsed_seconds": 0.0,
+            "stage_timings": {},
+            "status_message": "Idle — waiting to start pipeline.",
+            "rows": list_channel_processing_rows(conn) if has_pj else [],
+        }
+
+    row = conn.execute(
+        """
+        SELECT pj.*, c.name AS channel_name
+        FROM pipeline_jobs pj
+        LEFT JOIN channels c ON c.id = pj.channel_id
+        ORDER BY
+            CASE WHEN pj.stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa') THEN 0 ELSE 1 END ASC,
+            pj.updated_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if not row:
+        return {
+            "active": False,
+            "job_id": None,
+            "channel_id": None,
+            "channel_name": None,
+            "stage": "idle",
+            "current_point": 0,
+            "point_label": "Ready · Click Run & Track Pipeline",
+            "progress_percent": 0,
+            "elapsed_seconds": 0.0,
+            "stage_timings": {},
+            "status_message": "Idle — waiting to start pipeline.",
+            "rows": list_channel_processing_rows(conn) if has_pj else [],
+        }
+
+    d = dict(row)
+    stage = d.get("stage") or "idle"
+    active = stage in ("queued", "discovering", "slicing_and_rendering", "uploading_drive", "queuing_usa")
+    started = float(d.get("started_at") or d.get("created_at") or 0.0)
+    end_ref = time.time() if active else float(d.get("updated_at") or started)
+    elapsed = round(max(0.0, end_ref - started), 2) if started > 0 else 0.0
+    cur_pt = int(d.get("current_point") or (5 if stage == "completed" else 1))
+    pct = int(d.get("progress_percent") or (100 if stage == "completed" else 0))
+    try:
+        timings = json.loads(d.get("stage_timings_json") or "{}")
+        if not isinstance(timings, dict):
+            timings = {}
+    except Exception:
+        timings = {}
+
+    return {
+        "active": active,
+        "job_id": d["id"],
+        "channel_id": d["channel_id"],
+        "channel_name": d.get("channel_name") or d["channel_id"],
+        "stage": stage,
+        "current_point": cur_pt,
+        "point_label": PIPELINE_POINT_LABELS.get(cur_pt, f"Point {cur_pt:02d}"),
+        "progress_percent": pct,
+        "elapsed_seconds": elapsed,
+        "stage_timings": timings,
+        "status_message": d.get("status_message") or "",
+        "rows": list_channel_processing_rows(conn),
+    }
+
+
+
+
+
+
+def _is_job_paused(conn: sqlite3.Connection, job_id: str) -> bool:
+    row = conn.execute("SELECT stage FROM pipeline_jobs WHERE id=?", (job_id,)).fetchone()
+    return bool(row and row["stage"] == "paused")
+
+
+def list_channel_processing_rows(conn: sqlite3.Connection) -> list[dict]:
+    """Returns one live processing row per channel for the Overview processing table:
+    (no, channel_id, channel_name, current_point, point_label, progress_percent, elapsed_seconds, stage, status_message, active, paused).
+    """
+    has_ch = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").fetchone()
+    if not has_ch:
+        return []
+    channels_rows = conn.execute("SELECT id, name FROM channels ORDER BY created ASC").fetchall()
+    has_pj = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_jobs'").fetchone()
+
+    out: list[dict] = []
+    now_t = time.time()
+    for idx, ch in enumerate(channels_rows, start=1):
+        cid = ch["id"]
+        cname = ch["name"] or cid
+        job = None
+        if has_pj:
+            job = conn.execute(
+                """
+                SELECT * FROM pipeline_jobs
+                WHERE channel_id=?
+                ORDER BY
+                    CASE
+                        WHEN stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa') THEN 0
+                        WHEN stage = 'paused' THEN 1
+                        ELSE 2
+                    END ASC,
+                    updated_at DESC
+                LIMIT 1
+                """,
+                (cid,),
+            ).fetchone()
+        if not job:
+            out.append({
+                "no": idx,
+                "job_id": None,
+                "channel_id": cid,
+                "channel_name": cname,
+                "current_point": 0,
+                "point_label": "Point 00 · Ready",
+                "progress_percent": 0,
+                "elapsed_seconds": 0.0,
+                "stage": "idle",
+                "status_message": "Ready to process",
+                "active": False,
+                "paused": False,
+            })
+            continue
+
+        d = dict(job)
+        stg = d.get("stage") or "idle"
+        is_act = stg in ("queued", "discovering", "slicing_and_rendering", "uploading_drive", "queuing_usa")
+        is_paused = stg == "paused"
+        started = float(d.get("started_at") or d.get("created_at") or 0.0)
+        end_ref = now_t if is_act else float(d.get("updated_at") or started)
+        elapsed = round(max(0.0, end_ref - started), 1) if started > 0 else 0.0
+        cur_pt = int(d.get("current_point") or (5 if stg == "completed" else 0))
+        pct = int(d.get("progress_percent") or (100 if stg == "completed" else 0))
+        if cur_pt > 0:
+            pt_lbl = PIPELINE_POINT_LABELS.get(cur_pt, f"Point {cur_pt:02d}")
+        else:
+            pt_lbl = "Point 00 · Ready"
+        out.append({
+            "no": idx,
+            "job_id": d["id"],
+            "channel_id": cid,
+            "channel_name": cname,
+            "current_point": cur_pt,
+            "point_label": pt_lbl,
+            "progress_percent": pct,
+            "elapsed_seconds": elapsed,
+            "stage": stg,
+            "status_message": d.get("status_message") or "",
+            "active": is_act,
+            "paused": is_paused,
+        })
+    return out
+
+
+def pause_selected_channels(conn: sqlite3.Connection, channel_ids: list[str]) -> dict:
+    """Pauses active/queued processing jobs for the selected channel IDs while preserving current point & percent."""
+    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
+    if not ids:
+        raise AutomationRuleError("Select at least one channel row in the list first.")
+    paused_count = 0
+    now_t = time.time()
+    for cid in ids:
+        rows = conn.execute(
+            """
+            SELECT id, current_point, progress_percent FROM pipeline_jobs
+            WHERE channel_id=? AND stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa')
+            """,
+            (cid,),
+        ).fetchall()
+        for r in rows:
+            pt = int(r["current_point"] or 1)
+            pct = int(r["progress_percent"] or 0)
+            conn.execute(
+                "UPDATE pipeline_jobs SET stage='paused', status_message=?, updated_at=? WHERE id=?",
+                (f"Paused at Point {pt:02d} ({pct}%) — click Resume to continue.", now_t, r["id"]),
+            )
+            paused_count += 1
+    conn.commit()
+    return {"ok": True, "paused_count": paused_count, "channel_ids": ids, "rows": list_channel_processing_rows(conn)}
+
+
+def resume_selected_channels(conn: sqlite3.Connection, data_dir: Path, channel_ids: list[str], link_count: int = 1) -> dict:
+    """Resumes paused or interrupted jobs for the selected channels (or starts them if idle)."""
+    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
+    if not ids:
+        raise AutomationRuleError("Select at least one channel row in the list first.")
+    resumed = []
+    errors = []
+    for cid in ids:
+        try:
+            conn.execute(
+                "UPDATE pipeline_jobs SET stage='resumed_replaced', updated_at=? WHERE channel_id=? AND stage IN ('paused', 'interrupted_recoverable')",
+                (time.time(), cid),
+            )
+            conn.commit()
+            res = trigger_channel_play(conn, data_dir, channel_id=cid, link_count=link_count)
+            resumed.append(res)
+        except Exception as exc:
+            errors.append({"channel_id": cid, "error": str(exc)})
+    return {
+        "ok": len(errors) == 0,
+        "resumed_count": len(resumed),
+        "results": resumed,
+        "errors": errors,
+        "rows": list_channel_processing_rows(conn),
+    }
+
+
+def clear_selected_channels_cache(conn: sqlite3.Connection, data_dir: Path, channel_ids: list[str]) -> dict:
+    """Clears temporary processing files & resets stuck/paused job status ONLY for the selected channels,
+    strictly preserving all completed videos/metadata in Drive Day 1-7.
+    """
+    ids = [str(x).strip() for x in (channel_ids or []) if str(x).strip()]
+    if not ids:
+        raise AutomationRuleError("Select at least one channel row in the list first.")
+
+    removed_files = 0
+    freed_bytes = 0
+    temp_patterns = (".*.tmp.*", "*.tmp.mp4", "*.part", "*.ytdl", "*_sfx.wav")
+    cleared_jobs = 0
+
+    for cid in ids:
+        ch = conn.execute("SELECT name FROM channels WHERE id=?", (cid,)).fetchone()
+        ch_folder_name = _safe_folder_name(ch["name"]) if ch and ch["name"] else cid
+        candidate_dirs = [p for p in data_dir.rglob(ch_folder_name) if p.is_dir()]
+        for cdir in candidate_dirs:
+            for pat in temp_patterns:
+                for p in cdir.rglob(pat):
+                    if p.is_file():
+                        try:
+                            sz = p.stat().st_size
+                            p.unlink(missing_ok=True)
+                            removed_files += 1
+                            freed_bytes += sz
+                        except OSError:
+                            pass
+            for d in list(cdir.rglob("*")):
+                if d.is_dir() and d.name in ("_mix_work", "raw_downloads", "tmp_cache", "cache"):
+                    for f in list(d.rglob("*")):
+                        if f.is_file():
+                            try:
+                                sz = f.stat().st_size
+                                f.unlink(missing_ok=True)
+                                removed_files += 1
+                                freed_bytes += sz
+                            except OSError:
+                                pass
+                    try:
+                        d.rmdir()
+                    except OSError:
+                        pass
+
+        cur = conn.execute(
+            "DELETE FROM pipeline_jobs WHERE channel_id=? AND stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa', 'paused', 'failed', 'error', 'interrupted_recoverable')",
+            (cid,),
+        )
+        cleared_jobs += cur.rowcount or 0
+        conn.execute(
+            "UPDATE pipeline_jobs SET stage='cleared', progress_percent=0, current_point=0, status_message='Channel cache cleared — ready.' WHERE channel_id=?",
+            (cid,),
+        )
+
+    conn.commit()
+    return {
+        "ok": True,
+        "channel_ids": ids,
+        "removed_files": removed_files,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        "cleared_jobs": cleared_jobs,
+        "preserved_results": True,
+        "rows": list_channel_processing_rows(conn),
+    }
+
+
+def clear_processing_cache(conn: sqlite3.Connection, data_dir: Path) -> dict:
+    """Clears ONLY temporary processing files, stuck jobs, and scratch caches.
+    Strictly preserves all completed results (drive_day_slots, finalized first/second/third.mp4 + .json, channels, API pools).
+    """
+    removed_files = 0
+    freed_bytes = 0
+    temp_patterns = (".*.tmp.*", "*.tmp.mp4", "*.part", "*.ytdl", "*_sfx.wav")
+
+    for pat in temp_patterns:
+        for p in data_dir.rglob(pat):
+            if p.is_file():
+                try:
+                    sz = p.stat().st_size
+                    p.unlink(missing_ok=True)
+                    removed_files += 1
+                    freed_bytes += sz
+                except OSError:
+                    pass
+
+    for d in list(data_dir.rglob("*")):
+        if d.is_dir() and d.name in ("_mix_work", "raw_downloads", "tmp_cache", "cache"):
+            for f in list(d.rglob("*")):
+                if f.is_file():
+                    try:
+                        sz = f.stat().st_size
+                        f.unlink(missing_ok=True)
+                        removed_files += 1
+                        freed_bytes += sz
+                    except OSError:
+                        pass
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+
+    cleared_jobs = 0
+    has_pj = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pipeline_jobs'").fetchone()
+    if has_pj:
+        cur = conn.execute(
+            "DELETE FROM pipeline_jobs WHERE stage IN ('queued', 'discovering', 'slicing_and_rendering', 'uploading_drive', 'queuing_usa', 'paused', 'interrupted_recoverable', 'failed', 'error')"
+        )
+        cleared_jobs = cur.rowcount or 0
+        conn.execute(
+            "UPDATE pipeline_jobs SET stage='cleared', status_message='Processing cache cleared — ready for next run.'"
+        )
+        conn.commit()
+
+    return {
+        "ok": True,
+        "removed_files": removed_files,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        "cleared_jobs": cleared_jobs,
+        "preserved_results": True,
+        "rows": list_channel_processing_rows(conn),
+    }
 
 
 def produce_trio_for_link(
@@ -774,6 +1412,7 @@ def produce_trio_for_link(
     channel_id: str,
     source_item: dict,
     slot_date_override: str | None = None,
+    progress_cb=None,
 ) -> dict:
     require_drive_connected(conn, data_dir)
     ch = conn.execute("SELECT * FROM channels WHERE id=?", (channel_id,)).fetchone()
@@ -798,16 +1437,22 @@ def produce_trio_for_link(
     keywords = json.loads(ch["keywords"] or "[]")
     seed_val = abs(hash((channel_id, source_item["video_id"]))) % 100000 + 1
     recipes, _ = make_batch(3, preset_name="gaming_clip", seed=seed_val)
-    phase3_plan = plan_phase3_clip(recipes[0], clip_duration_sec=34.0, seed=seed_val)
+    phase3_plan = {'status': 'RAW_VIRAL_CLEAN', 'timeline': []}
 
     base_date = dt.date.fromisoformat(slot_date_override) if slot_date_override else (
         dt.date.today() + dt.timedelta(days=target_day - 1)
     )
     slot_date_str = base_date.isoformat()
 
+    if progress_cb:
+        progress_cb(2, 25, "slicing_and_rendering", f"Point 02: Generating 3 layouts & USA SEO for '{source_item.get('title', 'clip')[:32]}'...")
+
     created_slots = []
     for idx in range(3):
         slot_name = SLOT_NAMES[idx]
+        if progress_cb:
+            clip_pct = 30 + (idx + 1) * 11  # 41%, 52%, 63%
+            progress_cb(2, clip_pct, "slicing_and_rendering", f"Point 02: Rendering {slot_name.title()} clip ({idx + 1}/3)...")
         meta = _build_usa_seo_metadata(
             channel_name=ch["name"],
             keywords=keywords,
@@ -819,6 +1464,31 @@ def produce_trio_for_link(
         vid_path, meta_path = _write_clip_package_files(day_dir, slot_name, meta)
         slot_id = "dslot_" + uuid.uuid4().hex[:12]
         now = time.time()
+
+        st_drive = get_drive_status(conn, data_dir)
+        try:
+            up_vid = upload_file_to_real_drive(
+                conn,
+                local_file=vid_path,
+                root_folder_name=st_drive["root_folder_name"],
+                channel_folder_name=drive_tree["channel_folder"],
+                day_label=day_label,
+                mime_type="video/mp4",
+            )
+            up_meta = upload_file_to_real_drive(
+                conn,
+                local_file=meta_path,
+                root_folder_name=st_drive["root_folder_name"],
+                channel_folder_name=drive_tree["channel_folder"],
+                day_label=day_label,
+                mime_type="application/json",
+            )
+        except Exception as drv_exc:
+            raise AutomationRuleError(f"Real Google Drive upload failed: {drv_exc}") from drv_exc
+
+        meta["google_drive_video_link"] = up_vid.get("web_view_link", "")
+        meta["google_drive_meta_link"] = up_meta.get("web_view_link", "")
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
         conn.execute(
             """
@@ -837,8 +1507,8 @@ def produce_trio_for_link(
                 slot_name,
                 f"{slot_name}.mp4",
                 f"{slot_name}.json",
-                f"gd_vid_{slot_id}",
-                f"gd_meta_{slot_id}",
+                up_vid["drive_file_id"],
+                up_meta["drive_file_id"],
                 str(vid_path),
                 str(meta_path),
                 source_item["video_id"],
@@ -851,6 +1521,10 @@ def produce_trio_for_link(
                 0,
             ),
         )
+
+        if progress_cb:
+            drv_pct = 66 + (idx + 1) * 6  # 72%, 78%, 84%
+            progress_cb(3, drv_pct, "uploading_drive", f"Point 03: Saved {slot_name}.mp4 + .json to Drive Day {target_day}...")
 
         q_item_id = "q_" + slot_id
         clip_unique_id = f"{source_item['video_id']}_d{target_day}_{slot_name}"
@@ -893,6 +1567,9 @@ def produce_trio_for_link(
                 "queue_item_id": q_item.get("id"),
             }
         )
+
+    if progress_cb:
+        progress_cb(4, 92, "queuing_usa", f"Point 04: Queued 3 USA slots on Day {target_day} (First → Second → Third)...")
 
     conn.execute(
         """
@@ -937,6 +1614,30 @@ def produce_trio_for_link(
 # 5. Play Button Triggers (Per-Channel Play & Dashboard Master Play)
 # ---------------------------------------------------------------------------
 
+def require_verified_pipeline(conn: sqlite3.Connection, data_dir: Path, channel_id: str) -> None:
+    ensure_verify_tables(conn)
+    drv_row = conn.execute(
+        "SELECT id FROM verified_google_accounts WHERE purpose='drive' AND confirmed_by_user=1 LIMIT 1"
+    ).fetchone()
+    if not drv_row:
+        raise AutomationRuleError(
+            "UNVERIFIED DRIVE: Click 'Connect Google Drive', sign in on Google's popup, and confirm your Gmail first!"
+        )
+    ch_ver = get_verification_status(conn, "channel", channel_id)
+    if not ch_ver["verified"]:
+        raise AutomationRuleError(
+            "UNVERIFIED CHANNEL: Verify this YouTube Channel URL before running Play!"
+        )
+    bind = conn.execute("SELECT pool_id FROM channel_api_bindings WHERE channel_id=?", (channel_id,)).fetchone()
+    if not bind:
+        raise AutomationRuleError("No API Pool assigned to this channel. Add & Verify an API Pool first!")
+    pool_ver = get_verification_status(conn, "api_pool", bind["pool_id"])
+    if not pool_ver["verified"]:
+        raise AutomationRuleError(
+            "UNVERIFIED API KEY: Go to Integrations -> API Pool and click 'Verify Key' before running Play!"
+        )
+
+
 def trigger_channel_play(
     conn: sqlite3.Connection,
     data_dir: Path,
@@ -946,21 +1647,52 @@ def trigger_channel_play(
     search_fn=None,
 ) -> dict:
     require_drive_connected(conn, data_dir)
+    require_verified_pipeline(conn, data_dir, channel_id)
     n_links = max(1, min(21, int(link_count)))
     ch = conn.execute("SELECT * FROM channels WHERE id=?", (channel_id,)).fetchone()
     if not ch:
         raise KeyError(f"Channel '{channel_id}' not found.")
 
     job_id = "job_" + uuid.uuid4().hex[:12]
-    now = time.time()
+    t_start = time.time()
+    timings: dict[str, float] = {"01": 0.0, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
+    step_t0 = t_start
+    active_pt = 1
+
     conn.execute(
         """
-        INSERT INTO pipeline_jobs(id, channel_id, requested_links, completed_links, stage, status_message, state_json, created_at, updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?)
+        INSERT INTO pipeline_jobs(
+            id, channel_id, requested_links, completed_links, stage, status_message, state_json,
+            progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
+        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
-        (job_id, channel_id, n_links, 0, "discovering", f"Discovering {n_links} link(s) for {ch['name']}...", "{}", now, now),
+        (
+            job_id, channel_id, n_links, 0, "discovering",
+            f"Point 01: Discovering {n_links} link(s) for {ch['name']}...", "{}",
+            8, 1, t_start, json.dumps(timings), t_start, t_start,
+        ),
     )
     conn.commit()
+
+    def _on_progress(pt: int, sub_pct: int, stg: str, msg: str, link_idx: int = 1) -> None:
+        nonlocal step_t0, active_pt
+        if _is_job_paused(conn, job_id):
+            raise PipelinePausedError(f"Job {job_id} paused by user at Point {pt:02d}.")
+        now_t = time.time()
+        if pt != active_pt:
+            key_prev = f"{active_pt:02d}"
+            timings[key_prev] = round(timings.get(key_prev, 0.0) + max(0.0, now_t - step_t0), 2)
+            step_t0 = now_t
+            active_pt = pt
+        # Scale sub_pct (20..95) across multiple links if n_links > 1
+        span = 75.0 / max(1, n_links)
+        base = 20.0 + (link_idx - 1) * span
+        norm_ratio = max(0.0, min(1.0, (sub_pct - 20.0) / 75.0))
+        overall_pct = int(round(base + norm_ratio * span))
+        _update_pipeline_progress(
+            conn, job_id, point=pt, percent=overall_pct, stage=stg, message=msg, timings=timings
+        )
 
     try:
         links = discover_eligible_links(
@@ -970,26 +1702,58 @@ def trigger_channel_play(
             manual_links=manual_links,
             search_fn=search_fn,
         )
+        now_t = time.time()
+        timings["01"] = round(max(0.0, now_t - step_t0), 2)
+        step_t0 = now_t
+        active_pt = 2
+        _update_pipeline_progress(
+            conn,
+            job_id,
+            point=2,
+            percent=20,
+            stage="slicing_and_rendering",
+            message=f"Point 02: Found {len(links)} source(s) -> building 3 clips & USA SEO...",
+            timings=timings,
+        )
+
         batches = []
         for idx, item in enumerate(links, start=1):
-            conn.execute(
-                "UPDATE pipeline_jobs SET stage='slicing_and_rendering', status_message=?, updated_at=? WHERE id=?",
-                (f"Processing link {idx}/{n_links} -> 3 clips into Drive...", time.time(), job_id),
+            batch_res = produce_trio_for_link(
+                conn,
+                data_dir,
+                channel_id,
+                item,
+                progress_cb=lambda pt, sp, stg, msg, li=idx: _on_progress(pt, sp, stg, msg, li),
             )
-            conn.commit()
-            batch_res = produce_trio_for_link(conn, data_dir, channel_id, item)
             batches.append(batch_res)
-            conn.execute(
-                "UPDATE pipeline_jobs SET completed_links=?, state_json=?, updated_at=? WHERE id=?",
-                (idx, json.dumps({"batches": [b["stored_in_day"] for b in batches]}), time.time(), job_id),
+            _update_pipeline_progress(
+                conn,
+                job_id,
+                point=4,
+                percent=min(95, int(20 + (idx / max(1, n_links)) * 75)),
+                stage="queuing_usa",
+                message=f"Point 04: Link {idx}/{n_links} stored in Drive Day {batch_res['stored_in_day']} & queued.",
+                timings=timings,
+                completed_links=idx,
+                state_json=json.dumps({"batches": [b["stored_in_day"] for b in batches]}),
             )
-            conn.commit()
 
-        conn.execute(
-            "UPDATE pipeline_jobs SET stage='completed', status_message=?, updated_at=? WHERE id=?",
-            (f"Completed {n_links} link(s) ({n_links * 3} videos saved to Drive).", time.time(), job_id),
+        now_end = time.time()
+        key_last = f"{active_pt:02d}"
+        timings[key_last] = round(timings.get(key_last, 0.0) + max(0.0, now_end - step_t0), 2)
+        timings["05"] = round(max(0.01, timings.get("05", 0.0)), 2)
+        total_sec = round(max(0.0, now_end - t_start), 2)
+
+        _update_pipeline_progress(
+            conn,
+            job_id,
+            point=5,
+            percent=100,
+            stage="completed",
+            message=f"Point 05: Completed {n_links} link(s) ({n_links * 3} videos saved) in {total_sec}s.",
+            timings=timings,
+            completed_links=n_links,
         )
-        conn.commit()
         return {
             "ok": True,
             "job_id": job_id,
@@ -998,6 +1762,15 @@ def trigger_channel_play(
             "requested_links": n_links,
             "total_videos_created": n_links * 3,
             "batches": batches,
+        }
+    except PipelinePausedError:
+        return {
+            "ok": True,
+            "paused": True,
+            "job_id": job_id,
+            "channel_id": channel_id,
+            "channel_name": ch["name"],
+            "total_videos_created": 0,
         }
     except Exception as exc:
         conn.execute(
@@ -1425,7 +2198,9 @@ def filter_idol_gaming_candidates(
 
 
 def list_idol_watchers(conn: sqlite3.Connection, channel_id: str | None = None) -> list[dict]:
-    ensure_idol_watcher_tables(conn)
+    has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idol_watchers'").fetchone()
+    if not has_tbl:
+        ensure_idol_watcher_tables(conn)
     if channel_id:
         rows = conn.execute(
             "SELECT * FROM idol_watchers WHERE channel_id=? ORDER BY created_at DESC", (channel_id,)
@@ -1575,9 +2350,61 @@ def poll_idol_watcher_once(
     )
 
     produced = []
-    for item in candidates[: max(1, int(max_new_links))]:
-        batch = produce_trio_for_link(conn, data_dir, cid, item)
+    picked_items = candidates[: max(1, int(max_new_links))]
+    idol_job_id = None
+    idol_t0 = time.time()
+    idol_timings: dict[str, float] = {"01": 0.1, "02": 0.0, "03": 0.0, "04": 0.0, "05": 0.0}
+    idol_step_t0 = idol_t0
+    idol_active_pt = 2
+    if picked_items:
+        idol_job_id = "job_" + uuid.uuid4().hex[:12]
+        conn.execute(
+            """
+            INSERT INTO pipeline_jobs(
+                id, channel_id, requested_links, completed_links, stage, status_message, state_json,
+                progress_percent, current_point, started_at, stage_timings_json, created_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                idol_job_id, cid, len(picked_items), 0, "slicing_and_rendering",
+                f"Point 01→02: Idol '{w_dict.get('idol_name') or 'Streamer'}' detected -> clipping...", "{}",
+                20, 2, idol_t0, json.dumps(idol_timings), idol_t0, idol_t0,
+            ),
+        )
+        conn.commit()
+
+    def _idol_cb(pt: int, sp: int, stg: str, msg: str) -> None:
+        nonlocal idol_step_t0, idol_active_pt
+        if not idol_job_id:
+            return
+        nt = time.time()
+        if pt != idol_active_pt:
+            kp = f"{idol_active_pt:02d}"
+            idol_timings[kp] = round(idol_timings.get(kp, 0.0) + max(0.0, nt - idol_step_t0), 2)
+            idol_step_t0 = nt
+            idol_active_pt = pt
+        _update_pipeline_progress(conn, idol_job_id, point=pt, percent=sp, stage=stg, message=msg, timings=idol_timings)
+
+    for idx_i, item in enumerate(picked_items, start=1):
+        batch = produce_trio_for_link(conn, data_dir, cid, item, progress_cb=_idol_cb)
         produced.append(batch)
+        if idol_job_id:
+            nt = time.time()
+            kp = f"{idol_active_pt:02d}"
+            idol_timings[kp] = round(idol_timings.get(kp, 0.0) + max(0.0, nt - idol_step_t0), 2)
+            idol_timings["05"] = 0.01
+            tot_i = round(max(0.0, nt - idol_t0), 2)
+            _update_pipeline_progress(
+                conn,
+                idol_job_id,
+                point=5,
+                percent=100,
+                stage="completed",
+                message=f"Point 05: Idol clip batch {idx_i}/{len(picked_items)} saved in {tot_i}s.",
+                timings=idol_timings,
+                completed_links=idx_i,
+            )
 
     now = time.time()
     if produced:

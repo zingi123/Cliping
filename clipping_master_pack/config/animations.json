@@ -85,6 +85,114 @@
       "rotate_deg": 4,
       "dur": 0.4,
       "use": "optional_extra"
+    },
+    "smooth_bounce": {
+      "label": "1. Smooth Bounce",
+      "in": "scale_curve",
+      "keys": [
+        0.82,
+        1.07,
+        1.0
+      ],
+      "dur": 0.14,
+      "per": "word",
+      "use": "intro_and_flow"
+    },
+    "glow_bounce": {
+      "label": "2. Glow Bounce",
+      "in": "scale_glow",
+      "keys": [
+        0.85,
+        1.12,
+        1.0
+      ],
+      "blur": 4,
+      "dur": 0.16,
+      "per": "word",
+      "use": "punchline_accent"
+    },
+    "slide_up_bounce": {
+      "label": "3. Slide Up Bounce",
+      "in": "translate_y_overshoot",
+      "from": 36,
+      "overshoot": -6,
+      "dur": 0.18,
+      "per": "phrase",
+      "use": "quotes_and_replies"
+    },
+    "perspective_anchor": {
+      "label": "4. Perspective Anchor",
+      "in": "3d_tilt",
+      "frx": 14,
+      "fry": -8,
+      "dur": 0.2,
+      "per": "phrase",
+      "use": "scene_header"
+    },
+    "word_by_word_highlight": {
+      "label": "5. Word-by-Word Highlight",
+      "in": "karaoke_color_pop",
+      "keys": [
+        1.0,
+        1.14,
+        1.0
+      ],
+      "dur": 0.12,
+      "per": "word",
+      "use": "default_baseline"
+    },
+    "blur_drop": {
+      "label": "6. Blur Drop",
+      "in": "scale_blur_slam",
+      "from": 1.48,
+      "blur_from": 8,
+      "dur": 0.11,
+      "per": "word",
+      "use": "high_impact_rage"
+    },
+    "adaptive_blending": {
+      "label": "7. Adaptive Blending",
+      "in": "contrast_backdrop",
+      "border_style": 3,
+      "dur": 0.12,
+      "per": "phrase",
+      "use": "busy_gameplay"
+    },
+    "shine_reveal": {
+      "label": "8. Shine Reveal",
+      "in": "clip_sweep_glow",
+      "dur": 0.22,
+      "per": "phrase",
+      "use": "clutch_win_reveal"
+    },
+    "bold_outline": {
+      "label": "9. Bold Outline",
+      "in": "heavy_stroke",
+      "border_px": 10,
+      "shadow_px": 3,
+      "dur": 0.1,
+      "per": "word",
+      "use": "high_contrast_readability"
+    },
+    "flicker_subject": {
+      "label": "10. Flicker + Subject Flicker",
+      "in": "alpha_pulse_sync",
+      "pulses": 2,
+      "dur": 0.16,
+      "per": "word",
+      "use": "emergency_and_scream"
     }
-  }
+  },
+  "capcut_pro_10_presets": [
+    "smooth_bounce",
+    "glow_bounce",
+    "slide_up_bounce",
+    "perspective_anchor",
+    "word_by_word_highlight",
+    "blur_drop",
+    "adaptive_blending",
+    "shine_reveal",
+    "bold_outline",
+    "flicker_subject"
+  ]
 }
