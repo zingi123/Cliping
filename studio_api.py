@@ -93,7 +93,7 @@ from google_verify_service import (
 
 
 def attach_studio(app, data_dir):
-    db = Path(data_dir) / 'studio.sqlite3'
+    db = Path(os.getenv('AUTOCLIP_DB_PATH', str(Path(data_dir) / 'autoclipping.db')))
     manifest_dir = Path(data_dir) / 'dry_run_manifests'
 
     @contextlib.contextmanager
@@ -1297,3 +1297,105 @@ def attach_studio(app, data_dir):
             media_type='application/zip',
             headers={'Content-Disposition': f'attachment; filename="{fname}"'},
         )
+
+    # --- ZONGI Aurora Pro Queue, Pause/Resume Gate, Scoped Cache & Recovery Endpoints ---
+    from pro_queue_manager import (
+        open_pro_db,
+        init_pro_tables,
+        get_pro_state,
+        store_pro_channel,
+        update_pro_channel_prefs,
+        set_global_pause,
+        set_channel_pause,
+        run_pro_channel_job,
+        update_pro_settings,
+        scoped_cache_cleanup,
+        recover_interrupted_checkpoints,
+    )
+
+    with open_pro_db(Path(data_dir)) as pc:
+        init_pro_tables(pc)
+        recover_interrupted_checkpoints(pc)
+
+    @app.get('/studio-api/pro/state')
+    def api_pro_state():
+        with open_pro_db(Path(data_dir)) as pc:
+            return get_pro_state(pc)
+
+    @app.post('/studio-api/pro/channels')
+    def api_pro_store_channel(b: dict):
+        try:
+            with open_pro_db(Path(data_dir)) as pc:
+                return store_pro_channel(
+                    pc,
+                    name=str(b.get('name', '')),
+                    url=str(b.get('url', '')),
+                    layout_mode=str(b.get('layout_mode', 'splite50')),
+                    upload_mode=str(b.get('upload_mode', 'auto_usa_peak')),
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.patch('/studio-api/pro/channels/{cid}')
+    def api_pro_patch_channel(cid: str, b: dict):
+        try:
+            with open_pro_db(Path(data_dir)) as pc:
+                return update_pro_channel_prefs(
+                    pc,
+                    cid=cid,
+                    layout_mode=b.get('layout_mode'),
+                    upload_mode=b.get('upload_mode'),
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/pro/channels/{cid}/run')
+    def api_pro_run_channel(cid: str):
+        try:
+            return run_pro_channel_job(Path(data_dir), cid)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post('/studio-api/pro/pause-global')
+    def api_pro_pause_global(b: dict):
+        with open_pro_db(Path(data_dir)) as pc:
+            return set_global_pause(
+                pc,
+                paused=bool(b.get('paused', True)),
+                mode=str(b.get('mode', 'immediate')),
+            )
+
+    @app.post('/studio-api/pro/channels/{cid}/pause')
+    def api_pro_pause_channel(cid: str, b: dict):
+        with open_pro_db(Path(data_dir)) as pc:
+            return set_channel_pause(
+                pc,
+                cid=cid,
+                paused=bool(b.get('paused', True)),
+                mode=str(b.get('mode', 'immediate')),
+            )
+
+    @app.post('/studio-api/pro/settings')
+    def api_pro_settings(b: dict):
+        with open_pro_db(Path(data_dir)) as pc:
+            return update_pro_settings(
+                pc,
+                max_workers=b.get('max_concurrent_workers'),
+                usa_peak_lock=b.get('usa_peak_window_lock'),
+            )
+
+    @app.post('/studio-api/pro/cache/cleanup')
+    def api_pro_cache_cleanup(b: dict):
+        with open_pro_db(Path(data_dir)) as pc:
+            return scoped_cache_cleanup(
+                pc,
+                Path(data_dir),
+                channel_ids=b.get('channel_ids'),
+                depth=str(b.get('depth', 'safe')),
+            )
+
+    @app.post('/studio-api/pro/recover')
+    def api_pro_recover():
+        with open_pro_db(Path(data_dir)) as pc:
+            return recover_interrupted_checkpoints(pc)
+

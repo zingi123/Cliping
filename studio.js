@@ -1462,3 +1462,233 @@ if($('btn-export-share-zip')){
 // Auto-check on initial load and every 10 minutes
 setTimeout(() => checkAppUpdatesSilently(false), 1200);
 setInterval(() => checkAppUpdatesSilently(false), 10 * 60 * 1000);
+
+
+// === ZONGI Aurora Pro Queue, Event-Delegated Pause/Resume & Scoped Cache Controller ===
+const proSelectedIds = new Set();
+let proGlobalPaused = false;
+
+async function proApi(path, opts = {}) {
+  const res = await fetch('/studio-api/pro' + path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({ detail: 'Invalid server response' }));
+  if (!res.ok) throw new Error(data.detail || 'Pro API request failed');
+  return data;
+}
+
+function renderProTable(state) {
+  if (!state) return;
+  proGlobalPaused = !!state.global_paused;
+  const gBtn = document.getElementById('btn-pro-global-pause');
+  if (gBtn) {
+    gBtn.textContent = proGlobalPaused ? '▶ Resume All' : '⏸ Pause All';
+    gBtn.classList.toggle('is-paused', proGlobalPaused);
+    gBtn.classList.toggle('is-running', !proGlobalPaused);
+  }
+  const wSel = document.getElementById('pro-max-workers');
+  if (wSel && state.max_concurrent_workers) wSel.value = String(state.max_concurrent_workers);
+  const peakChk = document.getElementById('pro-usa-peak-lock');
+  if (peakChk) peakChk.checked = !!state.usa_peak_window_lock;
+
+  const tbody = document.getElementById('pro-channels-tbody');
+  if (!tbody) return;
+  const rows = state.rows || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94A3B8;padding:14px">No stored channels yet. Use <b>＋ Store Channel</b> above to add one to SQLite WAL.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map((r) => {
+    const checked = proSelectedIds.has(r.id) ? 'checked' : '';
+    const isWorking = r.active && !r.paused;
+    const spinner = isWorking ? '<span class="zongi-spinner"></span>' : '';
+    const pauseLabel = r.paused ? '▶ Resume' : '⏸ Pause';
+    const pauseCls = r.paused ? 'is-paused' : 'is-running';
+    return `
+      <tr data-cid="${esc(r.id)}" class="${isWorking ? 'is-loading' : ''}">
+        <td style="text-align:center"><input type="checkbox" class="pro-row-chk" data-cid="${esc(r.id)}" ${checked} /></td>
+        <td><b>${Number(r.no || 0)}</b></td>
+        <td>
+          <div><b>${esc(r.name)}</b></div>
+          <small style="color:#94A3B8">${esc(r.url)}</small>
+        </td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${spinner}
+            <strong style="color:#22D3EE">${esc(r.stage)}</strong>
+            <span style="color:#EC4899;font-size:11px;font-weight:700">${Number(r.elapsed_seconds || 0).toFixed(1)}s</span>
+          </div>
+          <small style="color:#CBD5E1">${esc(r.detail)}</small>
+        </td>
+        <td>
+          <select class="zongi-select" data-pro-field="layout_mode" data-cid="${esc(r.id)}">
+            <option value="splite50" ${r.layout_mode === 'splite50' ? 'selected' : ''}>splite50</option>
+            <option value="Game big" ${r.layout_mode === 'Game big' ? 'selected' : ''}>Game big</option>
+            <option value="Cam bottom" ${r.layout_mode === 'Cam bottom' ? 'selected' : ''}>Cam bottom</option>
+          </select>
+        </td>
+        <td>
+          <div class="proc-pct-cell">
+            <div class="proc-mini-bar"><div class="proc-mini-fill" style="width:${Number(r.progress_percent || 0)}%"></div></div>
+            <b style="color:#22D3EE">${Number(r.progress_percent || 0)}%</b>
+          </div>
+        </td>
+        <td>
+          <select class="zongi-select" data-pro-field="upload_mode" data-cid="${esc(r.id)}">
+            <option value="auto_usa_peak" ${r.upload_mode === 'auto_usa_peak' ? 'selected' : ''}>Auto (USA Peak)</option>
+            <option value="manual_review" ${r.upload_mode === 'manual_review' ? 'selected' : ''}>Manual Review</option>
+          </select>
+        </td>
+        <td style="text-align:right">
+          <div class="proc-row-btns">
+            <button type="button" class="zongi-btn is-aurora" data-pro-act="run_now" data-cid="${esc(r.id)}">▶ Run Now</button>
+            <button type="button" class="zongi-btn ${pauseCls}" data-pro-act="toggle_pause" data-paused="${r.paused ? '1' : '0'}" data-cid="${esc(r.id)}">${pauseLabel}</button>
+            <button type="button" class="zongi-btn" data-pro-act="retry" data-cid="${esc(r.id)}">↻ Retry</button>
+            <button type="button" class="zongi-btn is-danger" data-pro-act="clear_cache" data-cid="${esc(r.id)}">🧹 Clear</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+document.addEventListener('click', async (ev) => {
+  try {
+    const actBtn = ev.target.closest('[data-pro-act]');
+    if (actBtn) {
+      const cid = actBtn.dataset.cid;
+      const act = actBtn.dataset.proAct;
+      const pauseMode = document.getElementById('pro-pause-mode')?.value || 'immediate';
+      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
+
+      if (act === 'toggle_pause') {
+        const nextPaused = actBtn.dataset.paused !== '1';
+        actBtn.dataset.paused = nextPaused ? '1' : '0';
+        actBtn.textContent = nextPaused ? '▶ Resume' : '⏸ Pause';
+        actBtn.classList.toggle('is-paused', nextPaused);
+        actBtn.classList.toggle('is-running', !nextPaused);
+        const st = await proApi(`/channels/${cid}/pause`, {
+          method: 'POST',
+          body: JSON.stringify({ paused: nextPaused, mode: pauseMode }),
+        });
+        renderProTable(st);
+        toast(nextPaused ? `Channel paused (${pauseMode})` : 'Channel resumed');
+      } else if (act === 'clear_cache') {
+        const res = await proApi('/cache/cleanup', {
+          method: 'POST',
+          body: JSON.stringify({ channel_ids: [cid], depth }),
+        });
+        renderProTable(res.state);
+        toast(`Cleared channel cache (${depth}: ${res.removed_items} item(s))`);
+      } else if (act === 'run_now' || act === 'retry') {
+        const st = await proApi(`/channels/${cid}/run`, { method: 'POST', body: '{}' });
+        renderProTable(st);
+        toast(act === 'retry' ? 'Retrying channel pipeline...' : 'Channel worker started');
+      }
+      return;
+    }
+
+    if (ev.target.id === 'btn-pro-global-pause') {
+      const nextPaused = !proGlobalPaused;
+      const pauseMode = document.getElementById('pro-pause-mode')?.value || 'immediate';
+      const gBtn = ev.target;
+      gBtn.textContent = nextPaused ? '▶ Resume All' : '⏸ Pause All';
+      gBtn.classList.toggle('is-paused', nextPaused);
+      gBtn.classList.toggle('is-running', !nextPaused);
+      const st = await proApi('/pause-global', {
+        method: 'POST',
+        body: JSON.stringify({ paused: nextPaused, mode: pauseMode }),
+      });
+      renderProTable(st);
+      toast(nextPaused ? `Global pause active (${pauseMode})` : 'Global workers resumed');
+    } else if (ev.target.id === 'btn-pro-store') {
+      const st = await proApi('/channels', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('pro-ch-name')?.value || '',
+          url: document.getElementById('pro-ch-url')?.value || '',
+          layout_mode: document.getElementById('pro-ch-layout')?.value || 'splite50',
+          upload_mode: document.getElementById('pro-ch-upload')?.value || 'auto_usa_peak',
+        }),
+      });
+      if (document.getElementById('pro-ch-name')) document.getElementById('pro-ch-name').value = '';
+      if (document.getElementById('pro-ch-url')) document.getElementById('pro-ch-url').value = '';
+      renderProTable(st);
+      toast('Stored channel in SQLite WAL queue');
+    } else if (ev.target.id === 'btn-pro-clear-selected') {
+      if (!proSelectedIds.size) {
+        toast('Select at least one channel checkbox first');
+        return;
+      }
+      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
+      const res = await proApi('/cache/cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ channel_ids: Array.from(proSelectedIds), depth }),
+      });
+      renderProTable(res.state);
+      toast(`Cleared selected cache (${depth}: ${res.removed_items} item(s))`);
+    } else if (ev.target.id === 'btn-pro-clear-all') {
+      const depth = document.getElementById('pro-cache-depth')?.value || 'safe';
+      const res = await proApi('/cache/cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ channel_ids: null, depth }),
+      });
+      renderProTable(res.state);
+      toast(`Cleared all cache (${depth}: ${res.removed_items} item(s))`);
+    } else if (ev.target.id === 'btn-pro-recover') {
+      const res = await proApi('/recover', { method: 'POST', body: '{}' });
+      renderProTable(res.state);
+      toast(`Recovered ${res.recovered_count || 0} interrupted job(s)`);
+    }
+  } catch (err) {
+    toast(err.message || 'Action failed');
+  }
+});
+
+document.addEventListener('change', async (ev) => {
+  try {
+    if (ev.target.classList.contains('pro-row-chk')) {
+      const cid = ev.target.dataset.cid;
+      if (ev.target.checked) proSelectedIds.add(cid);
+      else proSelectedIds.delete(cid);
+    } else if (ev.target.id === 'pro-check-all') {
+      document.querySelectorAll('.pro-row-chk').forEach((cb) => {
+        cb.checked = ev.target.checked;
+        if (cb.checked) proSelectedIds.add(cb.dataset.cid);
+        else proSelectedIds.delete(cb.dataset.cid);
+      });
+    } else if (ev.target.dataset.proField) {
+      const cid = ev.target.dataset.cid;
+      const field = ev.target.dataset.proField;
+      const st = await proApi(`/channels/${cid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ [field]: ev.target.value }),
+      });
+      renderProTable(st);
+      toast('Channel setting saved to SQLite WAL');
+    } else if (ev.target.id === 'pro-max-workers' || ev.target.id === 'pro-usa-peak-lock') {
+      const st = await proApi('/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          max_concurrent_workers: Number(document.getElementById('pro-max-workers')?.value || 2),
+          usa_peak_window_lock: !!document.getElementById('pro-usa-peak-lock')?.checked,
+        }),
+      });
+      renderProTable(st);
+      toast('Pro worker & USA Peak settings updated');
+    }
+  } catch (err) {
+    toast(err.message || 'Update failed');
+  }
+});
+
+async function refreshProState() {
+  try {
+    const st = await proApi('/state');
+    renderProTable(st);
+  } catch {}
+}
+refreshProState();
+setInterval(refreshProState, 1000);

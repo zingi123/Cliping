@@ -17,6 +17,78 @@
 <div class="panel" style="margin-bottom:18px"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap"><div><h3>🎮 Watched Idol Streamers (Live Game + Recent Uploads)</h3><p class="muted-text">Auto-checks every 5 minutes in the background (even after closing Chrome/VS Code) and renders 3 Shorts per new stream/upload.</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn secondary" id="btn-overview-scan-now">⟳ Scan All Idols Now</button><button class="btn primary" id="btn-panel-idol-streamer">🎮 ＋ Add Idol Streamer</button></div></div><div id="overview-idol-watchers" style="display:grid;gap:8px"></div></div>
 <div class="section-head"><div><h2>Your channels</h2><p>Click ▶ Play or 🎮 ＋ Idol on any channel card to auto-clip Live Games &amp; recent gaming uploads into Drive Day 1–7.</p></div><button class="text-btn" data-goto="channels">View all channels <b>→</b></button></div><div id="overview-channels" class="channel-grid"></div>
 <div class="section-head compact"><div><h2>Hands-free automation flow</h2><p>Zero-click pipeline from Idol Live Game / upload detection to USA YouTube upload &amp; Drive cleanup.</p></div><span class="subtle-tag">WORKFLOW OVERVIEW</span></div><div class="workflow" id="overview-workflow-steps"><div class="wf-step" data-wf-point="1"><span>01</span><b>Watch Idol</b><small>Live Game + Recent Uploads</small></div><i>→</i><div class="wf-step" data-wf-point="2"><span>02</span><b>Trio Clip &amp; SEO</b><small>3 layouts + USA JSON</small></div><i>→</i><div class="wf-step" data-wf-point="3"><span>03</span><b>Drive Day 1–7</b><small>first · second · third</small></div><i>→</i><div class="wf-step" data-wf-point="4"><span>04</span><b>USA Auto-Publish</b><small>1st → 2nd → 3rd slots</small></div><i>→</i><div class="wf-step" data-wf-point="5"><span>05</span><b>Auto-Cleanup</b><small>Delete after 100% upload</small></div></div>
+
+<section class="zongi-aurora-card" id="zongi-pro-studio">
+  <div class="zongi-pro-header">
+    <div class="zongi-pro-title">✦ ZONGI AURORA PRO · STORED CHANNEL QUEUE &amp; RECOVERY</div>
+    <div class="zongi-toolbar-group">
+      <label style="font-size:12px;color:#94A3B8">Max Workers:
+        <select id="pro-max-workers" class="zongi-select" title="Max Concurrent Workers (1-3)">
+          <option value="1">1 Worker</option>
+          <option value="2" selected>2 Workers</option>
+          <option value="3">3 Workers</option>
+        </select>
+      </label>
+      <label style="font-size:12px;color:#22D3EE;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+        <input type="checkbox" id="pro-usa-peak-lock" checked /> USA Peak Window Lock
+      </label>
+      <button type="button" class="zongi-btn" id="btn-pro-recover" title="Recover jobs interrupted by battery or power loss">⚡ Recover Interrupted</button>
+    </div>
+  </div>
+
+  <div class="zongi-toolbar">
+    <div class="zongi-toolbar-group">
+      <input id="pro-ch-name" class="zongi-input" placeholder="Channel Name (e.g. CrimePixel)" />
+      <input id="pro-ch-url" class="zongi-input" placeholder="Channel URL or UC... ID" />
+      <select id="pro-ch-layout" class="zongi-select" title="Restricted Clip Layout">
+        <option value="splite50">splite50</option>
+        <option value="Game big">Game big</option>
+        <option value="Cam bottom">Cam bottom</option>
+      </select>
+      <select id="pro-ch-upload" class="zongi-select" title="Upload Mode">
+        <option value="auto_usa_peak">Auto (USA Peak)</option>
+        <option value="manual_review">Manual Review</option>
+      </select>
+      <button type="button" class="zongi-btn is-aurora" id="btn-pro-store">＋ Store Channel</button>
+    </div>
+
+    <div class="zongi-toolbar-group">
+      <select id="pro-pause-mode" class="zongi-select" title="Pause Gate Behavior">
+        <option value="immediate">Pause Immediately</option>
+        <option value="after_clip">Pause After Current Clip</option>
+      </select>
+      <button type="button" class="zongi-btn is-running" id="btn-pro-global-pause">⏸ Pause All</button>
+
+      <select id="pro-cache-depth" class="zongi-select" title="Scoped Cache Cleanup Depth">
+        <option value="safe">Safe (Temp &amp; Partial Renders Only)</option>
+        <option value="full">Full (All Channel Cache &amp; Locks)</option>
+      </select>
+      <button type="button" class="zongi-btn" id="btn-pro-clear-selected">🧹 Clear Selected</button>
+      <button type="button" class="zongi-btn is-danger" id="btn-pro-clear-all">🧹 Clear All Cache</button>
+    </div>
+  </div>
+
+  <div class="proc-table-wrap">
+    <table class="proc-table" id="pro-channels-table">
+      <thead>
+        <tr>
+          <th style="width:34px;text-align:center"><input type="checkbox" id="pro-check-all" title="Select All Stored Channels" /></th>
+          <th style="width:48px">No.</th>
+          <th>Stored Channel</th>
+          <th>Live Stage &amp; Loading Telemetry</th>
+          <th>Layout &amp; Clip</th>
+          <th style="width:155px">Progress %</th>
+          <th>Upload Mode</th>
+          <th style="text-align:right">Channel Controls</th>
+        </tr>
+      </thead>
+      <tbody id="pro-channels-tbody">
+        <tr><td colspan="8" style="text-align:center;color:#94A3B8;padding:14px">Loading SQLite WAL stored channels...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
 <div class="live-tracker-panel" id="overview-live-tracker">
   <div class="tracker-top">
     <div class="tracker-actions">
