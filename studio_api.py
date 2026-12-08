@@ -1,3 +1,4 @@
+import webbrowser
 """Persistent local workspace APIs for AutoClipping Studio + USA Schedule Engine + Hands-Free Automation.
 External Google/YouTube credentials are optional and never faked.
 """
@@ -721,7 +722,7 @@ def attach_studio(app, data_dir):
         redirect_uri = f"{base}/studio-api/oauth/google/callback"
         try:
             with conn() as c:
-                return start_google_oauth_popup(
+                res = start_google_oauth_popup(
                     c,
                     Path(data_dir),
                     redirect_uri=redirect_uri,
@@ -729,6 +730,10 @@ def attach_studio(app, data_dir):
                     target_channel_id=str(b.get('channel_id') or ''),
                     root_folder_name=str(b.get('root_folder_name') or 'AutoClipping_Channels'),
                 )
+            if b.get('open_system_browser') and res.get('auth_url'):
+                webbrowser.open(res['auth_url'])
+                res['opened_in_browser'] = True
+            return res
         except Exception as exc:
             raise HTTPException(400, str(exc))
 

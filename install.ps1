@@ -1,245 +1,112 @@
-# DigiRGCloud one-click installer for Windows (PowerShell 5.1+, no admin needed).
-# What it does: checks your PC, installs what is missing (Python, FFmpeg), downloads DigiRGCloud, builds a private
-# Python environment, makes a desktop shortcut, starts the app and opens it in your browser.
-# Everything lands in one folder (default: %LOCALAPPDATA%\DigiRGCloud). Delete that folder to uninstall.
-# Plain text on purpose: you can read every line before you run it.
 param(
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'DigiRGCloud'),
-    [string]$ZipUrl = 'https://github.com/zingi123/cliping/archive/refs/heads/main.zip',
-    [string]$SourceDir = '',          # developers: copy the app from a local folder instead of downloading
-    [switch]$NoStart,                 # install only, do not start the app
-    [switch]$Yes,                     # answer "yes" to the optional questions (GPU libraries, Ollama)
-    [switch]$SkipOptional,            # answer "no" to the optional questions
-    [switch]$NoShortcut               # do not create the Desktop shortcut (testing)
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'DigiRGCloud'),                  # ទីតាំងដំឡើងកម្មវិធីលំនាំដើម
+    [string]$ZipUrl = 'https://github.com/zingi123/cliping/archive/refs/heads/main.zip', # តំណទាញយកកូដបើដំឡើងតាមអ៊ីនធឺណិត
+    [string]$SourceDir = '',                                                            # ទីតាំងឯកសារក្នុងម៉ាស៊ីន (សម្រាប់ Setup.exe)
+    [switch]$NoStart,                                                                   # មិនបាច់បើកកម្មវិធីភ្លាមក្រោយដំឡើង
+    [switch]$NoShortcut                                                                 # មិនបាច់បង្កើត Shortcut លើ Desktop
 )
 
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'      # much faster downloads in Windows PowerShell
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+$ErrorActionPreference = 'Stop'                                                         # បញ្ឈប់ភ្លាមបើមានកំហុសធ្ងន់ធ្ងរ
+$ProgressPreference = 'SilentlyContinue'                                                # បង្កើនល្បឿនទាញយកក្នុង PowerShell
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}  # បើក TLS 1.2
 
-function Say($m)  { Write-Host "  $m" }
-function Step($m) { Write-Host ""; Write-Host "==> $m" -ForegroundColor Cyan }
-function Ok($m)   { Write-Host "  OK  $m" -ForegroundColor Green }
-function Warn($m) { Write-Host "  !!  $m" -ForegroundColor Yellow }
-function Ask($q) {
-    if ($Yes) { return $true }
-    if ($SkipOptional) { return $false }
-    $a = Read-Host "  $q (y/n)"
-    return ($a -match '^(y|Y|h|H)')
-}
-function Refresh-Path {
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-}
-function Real-Python {
-    # a working python 3.10+ that is NOT the Microsoft Store stub
-    $cands = @()
-    foreach ($n in @('python', 'python3')) {
-        $c = Get-Command $n -ErrorAction SilentlyContinue
-        if ($c -and $c.Source -notmatch 'WindowsApps') { $cands += $c.Source }
+function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }                         # បង្ហាញជំហានដំឡើង
+function Ok($m)   { Write-Host "  OK  $m" -ForegroundColor Green }                      # បង្ហាញសារជោគជ័យ
+function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') }  # ធ្វើបច្ចុប្បន្នភាព PATH
+
+function Real-Python {                                                                  # ស្វែងរក Python 3.10+ ពិតប្រាកដ
+    $cands = @()                                                                        # បញ្ជីទីតាំង Python ដែលអាចប្រើបាន
+    foreach ($n in @('python', 'python3')) {                                            # ពិនិត្យពាក្យបញ្ជា python
+        $c = Get-Command $n -ErrorAction SilentlyContinue                               # រកទីតាំងក្នុង PATH
+        if ($c -and $c.Source -notmatch 'WindowsApps') { $cands += $c.Source }          # មិនយក Microsoft Store stub
     }
-    $cands += @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)
-    $cands += @(Get-ChildItem "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)
-    foreach ($p in $cands) {
+    $cands += @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)  # Python អ្នកប្រើ
+    $cands += @(Get-ChildItem "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)  # Python ប្រព័ន្ធ
+    foreach ($p in $cands) {                                                            # ផ្ទៀងផ្ទាត់កំណែ Python នីមួយៗ
         try {
-            $v = & $p -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null
-            if ($LASTEXITCODE -eq 0 -and [version]$v -ge [version]'3.10') { return $p }
+            $v = & $p -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null     # ទាញយកលេខកំណែ
+            if ($LASTEXITCODE -eq 0 -and [version]$v -ge [version]'3.10') { return $p } # យកកំណែ 3.10 ឡើងទៅ
         } catch {}
     }
-    return $null
-}
-function Download($url, $out) {
-    Say "downloading $([IO.Path]::GetFileName($out)) ..."
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
+    return $null                                                                        # ត្រឡប់ទទេបើរកមិនឃើញ
 }
 
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$log = Join-Path $InstallDir 'install.log'
-try { Start-Transcript -Path $log -Append | Out-Null } catch {}
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null                        # បង្កើតថតដំឡើងមេ
+$app = Join-Path $InstallDir 'app'                                                      # ទីតាំងថតកម្មវិធី
+New-Item -ItemType Directory -Force -Path $app | Out-Null                               # បង្កើតថត app
 
-Write-Host ""
-Write-Host "  DIGIRG CLOUD SETUP" -ForegroundColor Cyan
-Write-Host "  Paste a link, get captioned 9:16 clips. Free, local, open-source. By DigiRG Cloud (@ft_raj_check)"
-Write-Host "  Install folder: $InstallDir"
+Step "1/4 - រៀបចំឯកសារកម្មវិធី"                                                          # ជំហានទី ១
+if ($SourceDir -and (Test-Path $SourceDir)) {                                           # បើដំឡើងចេញពី Setup.exe ក្នុងម៉ាស៊ីន
+    Get-ChildItem $SourceDir -Force | Where-Object { $_.Name -notin @('data', '__pycache__', '.git', 'build', 'dist') } | ForEach-Object { Copy-Item $_.FullName $app -Recurse -Force }  # ចម្លងឯកសារទាំងអស់
+} else {                                                                                # បើទាញយកពី GitHub
+    $zip = Join-Path $env:TEMP 'digirg-cloud-main.zip'                                  # ទីតាំងឯកសារ zip បណ្តោះអាសន្ន
+    Invoke-WebRequest -UseBasicParsing -Uri $ZipUrl -OutFile $zip                       # ទាញយកកូដពី GitHub
+    $tmp = Join-Path $env:TEMP 'digirg-cloud-unpack'                                    # ថតពន្លា zip
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }                            # លុបថតចាស់បើមាន
+    Expand-Archive -Path $zip -DestinationPath $tmp -Force                              # ពន្លាឯកសារ zip
+    $root = Get-ChildItem $tmp -Directory | Select-Object -First 1                      # យកថតខាងក្នុង
+    Get-ChildItem $root.FullName -Force | ForEach-Object { Copy-Item $_.FullName $app -Recurse -Force }  # ចម្លងចូល app
+    Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue                # សម្អាតឯកសារបណ្តោះអាសន្ន
+}
+if (-not (Test-Path (Join-Path $app 'app.py'))) { throw "រកមិនឃើញ app.py ទេ។" }           # ផ្ទៀងផ្ទាត់ឯកសារ app.py
+Ok "ឯកសារកម្មវិធីរួចរាល់នៅ $app"                                                        # បញ្ជាក់ជោគជ័យ
 
-try {
-    # ---- 0. check the PC
-    Step "Step 1/6 - Aapka computer check kar raha hoon"
-    if (-not [Environment]::Is64BitOperatingSystem) { throw "Ye tool 64-bit Windows chahta hai." }
-    $drive = (Get-Item $InstallDir).PSDrive
-    $freeGB = [math]::Round($drive.Free / 1GB, 1)
-    Say ("Windows: " + [Environment]::OSVersion.VersionString + " | free disk on " + $drive.Name + ": " + $freeGB + " GB")
-    if ($freeGB -lt 6) { throw "Kam se kam 6 GB free disk chahiye (abhi $freeGB GB hai). Jagah banao aur dobara chalao." }
-    $hasGpu = $false
-    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-        $g = & nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>$null
-        if ($LASTEXITCODE -eq 0 -and $g) { $hasGpu = $true; Say "NVIDIA GPU: $g" }
+Step "2/4 - ពិនិត្យ FFmpeg"                                                              # ជំហានទី ២
+$ownFf = Join-Path $app 'ffmpeg\bin'                                                    # ទីតាំង FFmpeg ក្នុងថត app
+$rootFf = Join-Path $InstallDir 'ffmpeg\bin'                                            # ទីតាំង FFmpeg ក្នុងថតមេ
+if ((Test-Path (Join-Path $ownFf 'ffmpeg.exe')) -or (Test-Path (Join-Path $rootFf 'ffmpeg.exe')) -or (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {  # បើមាន FFmpeg រួចហើយ
+    Ok "FFmpeg រួចរាល់ (Offline-ready)។"                                                 # មិនបាច់ទាញយកពីអ៊ីនធឺណិតទេ
+} else {                                                                                # បើមិនទាន់មាន FFmpeg
+    $zip = Join-Path $env:TEMP 'ffmpeg-essentials.zip'                                  # ទីតាំងទាញយក FFmpeg
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip  # ទាញយក FFmpeg
+    $tmp = Join-Path $env:TEMP 'ffmpeg-unpack'                                          # ថតពន្លា FFmpeg
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }                            # សម្អាតថតចាស់
+    Expand-Archive -Path $zip -DestinationPath $tmp -Force                              # ពន្លា FFmpeg
+    $root = Get-ChildItem $tmp -Directory | Select-Object -First 1                      # យកថតមេ
+    New-Item -ItemType Directory -Force -Path (Join-Path $app 'ffmpeg') | Out-Null      # បង្កើតថត ffmpeg
+    Copy-Item (Join-Path $root.FullName 'bin') (Join-Path $app 'ffmpeg') -Recurse -Force  # ចម្លង bin ចូល
+    Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue                # លុបឯកសារបណ្តោះអាសន្ន
+    Ok "បានដំឡើង FFmpeg រួចរាល់។"                                                       # បញ្ជាក់ជោគជ័យ
+}
+
+Step "3/4 - ពិនិត្យបរិស្ថាន Python (.venv)"                                                # ជំហានទី ៣
+$venvPy = Join-Path $app '.venv\Scripts\python.exe'                                     # ផ្លូវ Python ក្នុង .venv
+if (Test-Path $venvPy) {                                                                # បើ .venv ត្រូវបានខ្ចប់មកជាមួយ Setup.exe ស្រាប់
+    Ok "ប្រើបរិស្ថាន .venv ដែលបានខ្ចប់មកស្រាប់ (Offline-ready)។"                           # ដើរដោយគ្មានអ៊ីនធឺណិត
+} else {                                                                                # បើមិនទាន់មាន .venv
+    $py = Real-Python                                                                   # ស្វែងរក Python ក្នុងម៉ាស៊ីន
+    if (-not $py) {                                                                     # បើគ្មាន Python ក្នុងម៉ាស៊ីន
+        $installer = Join-Path $env:TEMP 'python-3.11.9-amd64.exe'                      # ឯកសារដំឡើង Python 3.11.9
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe' -OutFile $installer  # ទាញយក Python
+        Start-Process -FilePath $installer -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=1','Include_test=0' -Wait  # ដំឡើងស្ងាត់ៗ
+        Refresh-Path                                                                    # ធ្វើបច្ចុប្បន្នភាព PATH
+        $py = Real-Python                                                               # រក Python ម្តងទៀត
     }
-    if (-not $hasGpu) { Say "NVIDIA GPU nahi mila: tool CPU pe chalega (thoda slow, par chalega)." }
+    if (-not $py) { throw "មិនអាចដំឡើង Python 3.11 បានទេ។" }                             # បញ្ឈប់បើនៅតែគ្មាន Python
+    & $py -m venv (Join-Path $app '.venv')                                              # បង្កើត .venv
+    & $venvPy -m pip install --upgrade pip --quiet                                      # អាប់ដេត pip
+    & $venvPy -m pip install -r (Join-Path $app 'requirements.txt') --quiet             # ដំឡើងបណ្ណាល័យទាំងអស់
+    Ok "បានដំឡើងបរិស្ថាន Python រួចរាល់។"                                                 # បញ្ជាក់ជោគជ័យ
+}
 
-    # ---- 1. python
-    Step "Step 2/6 - Python"
-    $py = Real-Python
-    if ($py) { Ok "Python mil gaya: $py" }
-    else {
-        Say "Python nahi mila, install kar raha hoon (3 minute)..."
-        $done = $false
-        if (Get-Command winget -ErrorAction SilentlyContinue) {
-            try {
-                & winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements | Out-Null
-                Refresh-Path; $py = Real-Python; if ($py) { $done = $true }
-            } catch {}
-        }
-        if (-not $done) {
-            $installer = Join-Path $env:TEMP 'python-3.12-installer.exe'
-            Download 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe' $installer
-            Start-Process -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_launcher=0' -Wait
-            Refresh-Path; $py = Real-Python
-        }
-        if (-not $py) { throw "Python install nahi ho paya. python.org se Python 3.12 khud install karke ye file dobara chalao." }
-        Ok "Python install ho gaya: $py"
-    }
-
-    # ---- 2. ffmpeg (portable copy inside the install folder, no PATH changes)
-    Step "Step 3/6 - FFmpeg (video kaatne ke liye)"
-    $ffbin = ''
-    $ffOnPath = (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)
-    $ownFf = Join-Path $InstallDir 'ffmpeg\bin'
-    if (Test-Path (Join-Path $ownFf 'ffmpeg.exe')) { $ffbin = $ownFf; Ok "FFmpeg pehle se is folder mein hai." }
-    elseif ($ffOnPath) { Ok "FFmpeg computer pe pehle se hai." }
-    else {
-        $zip = Join-Path $env:TEMP 'ffmpeg-essentials.zip'
-        Download 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' $zip
-        $tmp = Join-Path $env:TEMP 'ffmpeg-unpack'
-        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-        Expand-Archive -Path $zip -DestinationPath $tmp -Force
-        $root = Get-ChildItem $tmp -Directory | Select-Object -First 1
-        New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'ffmpeg') | Out-Null
-        Copy-Item (Join-Path $root.FullName 'bin') (Join-Path $InstallDir 'ffmpeg') -Recurse -Force
-        Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
-        $ffbin = $ownFf; Ok "FFmpeg install ho gaya."
-    }
-
-    # ---- 3. the app
-    Step "Step 4/6 - DigiRGCloud app laa raha hoon"
-    $app = Join-Path $InstallDir 'app'
-    New-Item -ItemType Directory -Force -Path $app | Out-Null
-    if ($SourceDir) {
-        Get-ChildItem $SourceDir -Force | Where-Object { $_.Name -notin @('.venv', 'data', '__pycache__', '.git') } | ForEach-Object { Copy-Item $_.FullName $app -Recurse -Force }
-    } else {
-        $zip = Join-Path $env:TEMP 'digirg-cloud-main.zip'
-        Download $ZipUrl $zip
-        $tmp = Join-Path $env:TEMP 'digirg-cloud-unpack'
-        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-        Expand-Archive -Path $zip -DestinationPath $tmp -Force
-        $root = Get-ChildItem $tmp -Directory | Select-Object -First 1
-        Get-ChildItem $root.FullName -Force | ForEach-Object { Copy-Item $_.FullName $app -Recurse -Force }
-        Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (-not (Test-Path (Join-Path $app 'app.py'))) { throw "App files nahi mile (app.py missing). Internet check karo." }
-    Ok "App files: $app"
-
-    # ---- 4. private python environment
-    Step "Step 5/6 - Packages install ho rahe hain (3-6 minute, chai pi lo)"
-    $venvPy = Join-Path $app '.venv\Scripts\python.exe'
-    if (-not (Test-Path $venvPy)) { & $py -m venv (Join-Path $app '.venv'); if ($LASTEXITCODE -ne 0) { throw "Virtual environment nahi bana." } }
-    & $venvPy -m pip install --upgrade pip --quiet 2>$null
-    & $venvPy -m pip install -r (Join-Path $app 'requirements.txt') --quiet
-    if ($LASTEXITCODE -ne 0) { throw "Packages install fail hue. Internet check karo aur dobara chalao (ye file safe hai, dobara chalane se bas jo bacha hai wahi hoga)." }
-    & $venvPy -c "import fastapi, uvicorn, yt_dlp, numpy, cv2, faster_whisper, PIL; print('imports ok')"
-    if ($LASTEXITCODE -ne 0) { throw "Packages import nahi ho rahe." }
-    Ok "Packages ready."
-
-    # ---- desktop app exe (built on this PC: no download / SmartScreen warning)
-    $exe = Join-Path $app 'DigiRGCloud.exe'
-    if (-not (Test-Path $exe)) {
-        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # PyInstaller writes INFO to stderr; do not treat as failure
-        & $venvPy -m pip install pyinstaller --quiet 2>&1 | Out-Null
-        $wk = Join-Path $env:TEMP 'digirg-build'
-        & $venvPy -m PyInstaller --noconfirm --clean --onefile --windowed --name DigiRGCloud --icon (Join-Path $app 'icon.ico') --distpath $app --workpath $wk --specpath $wk (Join-Path $app 'launcher.py') 2>&1 | Out-Null
-        $ErrorActionPreference = $eap
-        Remove-Item $wk -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path $exe) { Ok "DigiRGCloud.exe ready." } else { Warn "exe nahi bana: Start-DigiRGCloud.bat se chalega (browser mein khulega)." }
-
-    # ---- optional extras
-    Step "Optional extras (pehle puchta hoon)"
-    if ($hasGpu -and (Ask "NVIDIA GPU libraries (~1.2 GB) lagaun? Isse bina-captions wali videos (Twitch/MP4) ke captions tez bante hain")) {
-        & $venvPy -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*" --quiet
-        if ($LASTEXITCODE -eq 0) { Ok "GPU libraries lag gayi." } else { Warn "GPU libraries nahi lagi (koi baat nahi, CPU chalega)." }
-    }
-    $hasOllama = [bool](Get-Command ollama -ErrorAction SilentlyContinue)
-    $wantModel = $false
-    if (-not $hasOllama) {
-        if (Ask "AI titles aur behtar clip chunne ke liye Ollama + llama3.2:3b (~2.5 GB) lagaun?") {
-            if (Get-Command winget -ErrorAction SilentlyContinue) {
-                & winget install -e --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements | Out-Null
-                Refresh-Path
-            } else { Warn "winget nahi hai: ollama.com se Ollama khud install karo, phir: ollama pull llama3.2:3b" }
-            $hasOllama = [bool](Get-Command ollama -ErrorAction SilentlyContinue)
-            $wantModel = $true
-        } else { Say "Ollama nahi liya: app chalega, bas titles/hooks simple rahenge (baad mein bhi laga sakte ho)." }
-    } else {
-        $have = (& ollama list 2>$null) -join "`n"
-        if ($have -match 'llama3\.2:3b') { Ok "Ollama aur AI model pehle se hai." }
-        elseif (Ask "Ollama mil gaya. AI model llama3.2:3b (~2 GB) utaarun?") { $wantModel = $true }
-    }
-    if ($wantModel -and $hasOllama) {
-        try { & ollama pull llama3.2:3b; Ok "AI model ready." } catch { Warn "Model nahi utra. Baad mein chalao: ollama pull llama3.2:3b" }
-    }
-
-    # ---- start script + desktop shortcut
-    Step "Step 6/6 - Shortcut aur start"
-    $startBat = Join-Path $InstallDir 'Start-DigiRGCloud.bat'
-    $pathLine = if ($ffbin) { "set `"PATH=$ffbin;%PATH%`"" } else { 'rem FFmpeg already on PATH' }
-    $bat = @(
-        '@echo off',
-        'title DigiRGCloud (band karne ke liye ye window band karo)',
-        'if not defined NEONCLIPPING_PORT set NEONCLIPPING_PORT=8770',
-        $pathLine,
-        'powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://127.0.0.1:%NEONCLIPPING_PORT%/healthz -TimeoutSec 2 | Out-Null; exit 0}catch{exit 1}"',
-        'if %errorlevel%==0 (',
-        '  start "" http://127.0.0.1:%NEONCLIPPING_PORT%',
-        '  exit /b 0',
-        ')',
-        "cd /d `"$app`"",
-        'start "" /min powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 90;$i++){try{Invoke-WebRequest -UseBasicParsing http://127.0.0.1:$env:NEONCLIPPING_PORT/healthz -TimeoutSec 2 | Out-Null; Start-Process http://127.0.0.1:$env:NEONCLIPPING_PORT; break}catch{Start-Sleep 1}}"',
-        ':run',
-        "`"$venvPy`" app.py",
-        'if %errorlevel%==42 goto run'
-    )
-    Set-Content -Path $startBat -Value $bat -Encoding ASCII
-    # same start script with the phone remote switched on (listens on the home network, PIN required; see README)
-    $phoneBat = Join-Path $InstallDir 'Start-DigiRGCloud-Phone.bat'
-    Set-Content -Path $phoneBat -Value (@($bat[0], $bat[1], 'set NEONCLIPPING_LAN=1') + $bat[2..($bat.Count - 1)]) -Encoding ASCII
-    if (-not $NoShortcut) { try {
-        $desk = [Environment]::GetFolderPath('Desktop')
-        $sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk 'DigiRGCloud.lnk'))
-        if (Test-Path $exe) { $sh.TargetPath = $exe; $sh.WorkingDirectory = $app; $sh.IconLocation = "$exe,0" } else { $sh.TargetPath = $startBat; $sh.WorkingDirectory = $InstallDir }; $sh.Description = 'DigiRGCloud - captioned 9:16 clips'; $sh.Save()
-        $sh2 = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk 'DigiRGCloud (phone access).lnk'))
-        $sh2.TargetPath = $phoneBat; $sh2.WorkingDirectory = $InstallDir; $sh2.Description = 'DigiRGCloud with phone remote (same Wi-Fi, PIN)'; if (Test-Path (Join-Path $InstallDir 'icon.ico')) { $sh2.IconLocation = (Join-Path $InstallDir 'icon.ico') }; $sh2.Save()
-        Ok "Desktop pe 'DigiRGCloud' shortcut ban gaya."
-        Ok "Desktop pe 'DigiRGCloud (phone access)' shortcut bhi ban gaya: phone se live clipping control karne ke liye."
-    } catch { Warn "Desktop shortcut nahi ban paya. Start file: $startBat" } }
-
-    Stop-Transcript | Out-Null
-    Write-Host ""
-    Write-Host "  SETUP COMPLETE" -ForegroundColor Green
-    if ($NoShortcut) { Write-Host "  Agli baar: $startBat pe double-click karo, browser mein khul jayega (http://127.0.0.1:8770)." }
-    else { Write-Host "  Agli baar: Desktop pe 'DigiRGCloud' pe double-click karo, browser mein khul jayega (http://127.0.0.1:8770)." }
-    Write-Host "  Use: 1) video link paste karo  2) 'Make clips' dabao  3) clip dekho aur 'Download MP4' dabao."
-    Write-Host $(if ($NoShortcut) { "  Uninstall: $InstallDir folder delete kar do." } else { "  Uninstall: $InstallDir folder aur Desktop shortcut delete kar do." })
-    if (-not $NoStart) {
-        Say "App start ho raha hai..."
-        $env:Path = $(if ($ffbin) { "$ffbin;" } else { '' }) + $env:Path
-        if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $app } else { Start-Process -FilePath $startBat -WindowStyle Minimized }
-        Write-Host "  Browser kuch second mein khul jayega. Agar nahi khula: http://127.0.0.1:8770"
-    }
-} catch {
-    try { Stop-Transcript | Out-Null } catch {}
-    Write-Host ""
-    Write-Host "  SETUP FAIL HUA" -ForegroundColor Red
-    Write-Host "  Wajah: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "  Log file: $log"
-    Write-Host "  Madad: ye log aur error kisi AI agent (Claude/ChatGPT) ko dikhao, ya GitHub pe issue kholo: github.com/zingi123/cliping"
-    exit 1
+Step "4/4 - បង្កើត Shortcut កម្មវិធី Desktop"                                             # ជំហានទី ៤
+$exe = Join-Path $app 'DigiRGCloud.exe'                                                 # ផ្លូវទៅកាន់ DigiRGCloud.exe
+if (-not (Test-Path $exe)) {                                                            # បើមិនទាន់មាន DigiRGCloud.exe
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'                  # ការពារកុំឱ្យ stderr របស់ PyInstaller បញ្ឈប់ស្គ្រីប
+    & $venvPy -m pip install pyinstaller pywebview --quiet 2>&1 | Out-Null              # ដំឡើងឧបករណ៍ខ្ចប់ exe
+    & $venvPy -m PyInstaller --noconfirm --clean --distpath $app (Join-Path $app 'DigiRGCloud.spec') 2>&1 | Out-Null  # បង្កើត exe
+    $ErrorActionPreference = $eap                                                       # ស្តារការកំណត់កំហុស
+}
+if (-not $NoShortcut -and (Test-Path $exe)) {                                           # បង្កើត Shortcut លើ Desktop
+    $desk = [Environment]::GetFolderPath('Desktop')                                     # ទីតាំង Desktop របស់អ្នកប្រើ
+    $sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk 'DigiRGCloud.lnk'))  # បង្កើត Shortcut មេ
+    $sh.TargetPath = $exe                                                               # ចង្អុលទៅ DigiRGCloud.exe ផ្ទាល់
+    $sh.WorkingDirectory = $app                                                         # កំណត់ថតការងារ
+    $sh.IconLocation = "$exe,0"                                                         # កំណត់រូបតំណាង
+    $sh.Description = 'DigiRGCloud Desktop Studio'                                      # ការពិពណ៌នាកម្មវិធី
+    $sh.Save()                                                                          # រក្សាទុក Shortcut
+    Ok "បានបង្កើត Shortcut លើ Desktop រួចរាល់។"                                         # បញ្ជាក់ជោគជ័យ
+}
+if (-not $NoStart -and (Test-Path $exe)) {                                              # បើកកម្មវិធីភ្លាមក្រោយដំឡើងរួច
+    Start-Process -FilePath $exe -WorkingDirectory $app                                 # ដំណើរការ DigiRGCloud.exe
 }

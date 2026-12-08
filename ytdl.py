@@ -45,7 +45,7 @@ def update_ytdlp(force=False):
         pass
     return ok
 
-update_ytdlp()          # must run before yt_dlp is imported so the new version is the one that loads
+import threading as _th; _th.Thread(target=update_ytdlp, daemon=True).start()  # អាប់ដេត yt-dlp នៅផ្ទៃខាងក្រោយកុំឱ្យយឺតពេលបើកកម្មវិធី
 import yt_dlp
 
 BLOCK_MARKERS = ('not a bot', 'sign in to confirm', 'cookies-from-browser', 'http error 403', 'http error 429', 'too many requests')

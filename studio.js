@@ -430,11 +430,11 @@ function openConnectDriveModal(){
     e.preventDefault();
     const rootName=$('drive-root-input').value.trim();
     try{
-      const res=await api('/oauth/google/start',{method:'POST',body:JSON.stringify({purpose:'drive',root_folder_name:rootName})});
+      const res=await api('/oauth/google/start',{method:'POST',body:JSON.stringify({purpose:'drive',root_folder_name:rootName,open_system_browser:true})});
       closeModal();
-      window.open(res.auth_url,'google_oauth_popup','width=540,height=680');
-      startOauthPopupWatcher({purpose:'channel',target_channel_id:id});
+      if(!res.opened_in_browser) window.open(res.auth_url,'google_oauth_popup','width=540,height=680');
       startOauthPopupWatcher({purpose:'drive',root_folder_name:rootName});
+      toast('សូមបញ្ចប់ការចូលគណនី Google ក្នុងផ្ទាំង Browser របស់អ្នក...');
     }catch(err){toast(err.message)}
   };
 }
@@ -640,9 +640,10 @@ async function addChannel(){
   $('cancel').onclick=()=>{ _onDiscoverChannelsReady=null; closeModal(); };
   $('btn-signin-gmail-ch').onclick=async()=>{
     try{
-      const res=await api('/oauth/google/start',{method:'POST',body:JSON.stringify({purpose:'discover_channels'})});
+      const res=await api('/oauth/google/start',{method:'POST',body:JSON.stringify({purpose:'discover_channels',open_system_browser:true})});
       startOauthPopupWatcher({purpose:'discover_channels'});
-      window.open(res.auth_url,'google_oauth_popup','width=540,height=680');
+      if(!res.opened_in_browser) window.open(res.auth_url,'google_oauth_popup','width=540,height=680');
+      toast('សូមបញ្ចប់ការចូលគណនី Gmail ក្នុងផ្ទាំង Browser របស់អ្នក...');
     }catch(err){toast(err.message)}
   };
 

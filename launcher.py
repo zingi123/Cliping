@@ -1,83 +1,166 @@
-"""DigiRGCloud.exe (PyInstaller --windowed). Lives next to app.py. Starts the backend hidden, opens a native-looking
-app window (no tabs, no address bar), restarts the backend after an update (exit code 42), quits when the window closes."""
-import ctypes, os, shutil, socket, subprocess, sys, threading, time, urllib.request     # នាំចូល module
-from pathlib import Path                                                                # សម្រាប់ path
+import ctypes, os, shutil, socket, subprocess, sys, threading, time, urllib.request     # áž“áž¶áŸ†áž…áž¼áž›áž˜áŸ‰áž¼ážŒáž»áž›áž…áž¶áŸ†áž”áž¶áž…áŸ‹
+from pathlib import Path                                                                # ážŸáž˜áŸ’ážšáž¶áž”áŸ‹áž‚áŸ’ážšáž”áŸ‹áž‚áŸ’ážšáž„áž‘áž¸ážáž¶áŸ†áž„áž¯áž€ážŸáž¶ážš
 
-HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent  # folder ដែលមាន exe + app.py
-VPY = HERE / ".venv" / "Scripts" / "python.exe"                                         # python ក្នុង .venv
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)                                      # លាក់ផ្ទាំងខ្មៅ
-NEWCON = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)                                   # បង្ហាញ console ពេលដំឡើងលើកដំបូង
-BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",            # Edge (មានលើ Windows 10/11)
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",                   # ឬ Chrome
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]
-
-
-def fatal(msg):                                                                         # បង្ហាញកំហុស (គ្មាន console)
-    try: ctypes.windll.user32.MessageBoxW(0, msg, "DigiRGCloud", 0x10)                  # ផ្ទាំងសារ Windows
-    except Exception: print(msg)
-    sys.exit(1)
+HERE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent  # áž‘áž¸ážáž¶áŸ†áž„ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+VPY = HERE / "runtime" / "python.exe" if (HERE / "runtime" / "python.exe").exists() else HERE / ".venv" / "Scripts" / "python.exe"                                         # áž•áŸ’áž›áž¼ážœáž‘áŸ…áž€áž¶áž“áŸ‹ Python áž€áŸ’áž“áž»áž„ .venv
+TITLE = "DigiRGCloud"                                                                    # áž…áŸ†ážŽáž„áž‡áž¾áž„áž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+APPDATA = Path(os.getenv("LOCALAPPDATA") or str(HERE)) / "DigiRGCloud"                  # ážážáž‘áž·áž“áŸ’áž“áž“áŸáž™áž¢áŸ’áž“áž€áž”áŸ’ážšáž¾áž€áŸ’áž“áž»áž„ LocalAppData
+PROFILE = APPDATA / "window"                                                            # ážážážšáž€áŸ’ážŸáž¶áž‘áž»áž€áž‘áž·áž“áŸ’áž“áž“áŸáž™áž•áŸ’áž‘áž¶áŸ†áž„ WebView2
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)                                      # áž›áž¶áž€áŸ‹áž•áŸ’áž‘áž¶áŸ†áž„ážáŸ’áž˜áŸ… CMD ážšáž”ážŸáŸ‹ Backend
+NEWCON = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)                                   # áž”áž„áŸ’áž áž¶áž‰áž•áŸ’áž‘áž¶áŸ†áž„ážŠáŸ†áž¡áž¾áž„áž–áŸáž›áž”áž„áŸ’áž€áž¾áž venv ážŠáŸ†áž”áž¼áž„
+BROWSERS = [                                                                            # áž”áž‰áŸ’áž‡áž¸áž€áž˜áŸ’áž˜ážœáž·áž’áž¸ Edge/Chrome áž”áž˜áŸ’ážšáž»áž„
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",                 # áž‘áž¸ážáž¶áŸ†áž„ Edge 32-bit
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",                       # áž‘áž¸ážáž¶áŸ†áž„ Edge 64-bit
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",                        # áž‘áž¸ážáž¶áŸ†áž„ Chrome 64-bit
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",                  # áž‘áž¸ážáž¶áŸ†áž„ Chrome 32-bit
+]
 
 
-def add_ffmpeg():                                                                       # ដាក់ ffmpeg ក្នុង PATH
-    for d in (HERE / "ffmpeg" / "bin", HERE.parent / "ffmpeg" / "bin"):                 # រកក្នុង app និង folder មេ
-        if (d / "ffmpeg.exe").exists():                                                 # បើមាន
-            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")       # បន្ថែមចូល PATH
+def get_log_path():                                                                     # áž€áŸ†ážŽážáŸ‹áž‘áž¸ážáž¶áŸ†áž„áž¯áž€ážŸáž¶ážšáž€áŸ†ážŽážáŸ‹ážáŸ’ážšáž¶áž€áŸ†áž áž»ážŸ
+    try:                                                                                # ážŸáž¶áž€áž›áŸ’áž”áž„ážŸážšážŸáŸážšáž€áŸ’áž“áž»áž„ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž‡áž¶áž˜áž»áž“
+        p = HERE / "launcher.log"                                                       # áž•áŸ’áž›áž¼ážœ launcher.log áž€áŸ’áž“áž»áž„ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+        with open(p, "ab"): pass                                                        # áž•áŸ’áž‘áŸ€áž„áž•áŸ’áž‘áž¶ážáŸ‹ážŸáž·áž‘áŸ’áž’áž·ážŸážšážŸáŸážšáž¯áž€ážŸáž¶ážš
+        return p                                                                        # áž”áŸ’ážšáž¾áž‘áž¸ážáž¶áŸ†áž„áž€áŸ’áž“áž»áž„ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+    except OSError:                                                                     # áž”áž¾ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž‚áŸ’áž˜áž¶áž“ážŸáž·áž‘áŸ’áž’áž·ážŸážšážŸáŸážš
+        APPDATA.mkdir(parents=True, exist_ok=True)                                      # áž”áž„áŸ’áž€áž¾ážážážáž€áŸ’áž“áž»áž„ LocalAppData
+        return APPDATA / "launcher.log"                                                 # ážšáž€áŸ’ážŸáž¶áž‘áž»áž€ log áž€áŸ’áž“áž»áž„ LocalAppData
 
 
-def ensure_env():                                                                       # បង្កើត .venv បើមិនទាន់មាន
-    if VPY.exists(): return                                                             # មានរួចហើយ
-    py = next((c for c in (["py", "-3"], ["python"]) if shutil.which(c[0])), None)      # រក Python ក្នុងប្រព័ន្ធ
-    if not py: fatal("Python 3.10-3.13 not found. Run DigiRGCloud-Setup.bat first.")    # គ្មាន Python
-    subprocess.check_call(py + ["-m", "venv", str(HERE / ".venv")], cwd=HERE, creationflags=NEWCON)  # បង្កើត venv
-    subprocess.check_call([str(VPY), "-m", "pip", "install", "-r", "requirements.txt"], cwd=HERE, creationflags=NEWCON)  # ដំឡើង library
+LOG_PATH = get_log_path()                                                               # áž•áŸ’áž›áž¼ážœáž¯áž€ážŸáž¶ážš log ážŸáž€áž˜áŸ’áž˜
 
 
-def healthy(port):                                                                      # server ឆ្លើយឬអត់?
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1): return True  # ឆ្លើយ OK
-    except Exception: return False
+def fatal(msg):                                                                         # áž”áž„áŸ’áž áž¶áž‰áž•áŸ’áž‘áž¶áŸ†áž„ážŸáž¶ážšáž€áŸ†áž áž»ážŸáž›áž¾ Windows
+    try: ctypes.windll.user32.MessageBoxW(0, msg, TITLE, 0x10)                          # áž”áž¾áž€áž•áŸ’áž‘áž¶áŸ†áž„ MessageBox áž€áŸ†áž áž»ážŸ
+    except Exception: print(msg)                                                        # áž”áž„áŸ’áž áž¶áž‰áž€áŸ’áž“áž»áž„ console áž”áž¾áž‚áŸ’áž˜áž¶áž“ GUI
+    sys.exit(1)                                                                         # áž”áž·áž‘áž€áž˜áŸ’áž˜ážœáž·áž’áž¸ážŠáŸ„áž™áž€áž¼ážŠáž€áŸ†áž áž»ážŸ 1
 
 
-def pick_port():                                                                        # ជ្រើស port
-    p = int(os.environ.get("NEONCLIPPING_PORT", "8770"))                                # លំនាំដើម 8770 (ទុកទិន្នន័យ browser ដដែល)
-    if healthy(p): return p                                                             # app កំពុងរត់ហើយ
-    with socket.socket() as s:
-        try: s.bind(("127.0.0.1", p)); return p                                         # port ទំនេរ
-        except OSError:
-            s.close(); t = socket.socket(); t.bind(("127.0.0.1", 0)); q = t.getsockname()[1]; t.close(); return q  # port ផ្សេង
+def add_ffmpeg():                                                                       # áž”áž“áŸ’ážáŸ‚áž˜áž‘áž¸ážáž¶áŸ†áž„ FFmpeg áž…áž¼áž›áž€áŸ’áž“áž»áž„ PATH
+    for d in (HERE / "ffmpeg" / "bin", HERE.parent / "ffmpeg" / "bin"):                 # áž–áž·áž“áž·ážáŸ’áž™ážáž ffmpeg/bin
+        if (d / "ffmpeg.exe").exists():                                                 # áž”áž¾áž˜áž¶áž“áž¯áž€ážŸáž¶ážš ffmpeg.exe
+            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")       # áž”áž‰áŸ’áž…áž¼áž›áž‘áŸ…ážáž¶áž„áž˜áž»áž PATH
 
 
-def open_window(port):                                                                  # បើកផ្ទាំង app
-    b = next((x for x in BROWSERS if os.path.exists(x)), None)                          # រក Edge/Chrome
-    if not b: fatal("Microsoft Edge or Google Chrome is required.")                     # មិនមាន
-    prof = Path(os.getenv("LOCALAPPDATA") or ".") / "DigiRGCloud" / "window"            # profile ផ្ទាល់ខ្លួន
-    prof.mkdir(parents=True, exist_ok=True)                                             # បង្កើត folder
-    subprocess.Popen([b, f"--app=http://127.0.0.1:{port}/", f"--user-data-dir={prof}",  # --app = គ្មាន tab/address bar
-                      "--no-first-run", "--window-size=1280,820"]).wait()               # រង់ចាំរហូតបិទផ្ទាំង
+def ensure_data_dir():                                                                  # áž’áž¶áž“áž¶ážáž¶ážáž data áž¢áž¶áž…ážŸážšážŸáŸážšáž‘áž·áž“áŸ’áž“áž“áŸáž™áž”áž¶áž“
+    if os.environ.get("NEONCLIPPING_DATA_DIR"): return                                  # ážšáž€áŸ’ážŸáž¶áž‘áž»áž€áž”áž¾áž”áž¶áž“áž€áŸ†ážŽážáŸ‹ážšáž½áž…áž áž¾áž™
+    try:                                                                                # ážŸáž¶áž€áž›áŸ’áž”áž„áž”áž„áŸ’áž€áž¾ážážáž data áž€áŸ’áž“áž»áž„ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+        d = HERE / "data"                                                               # áž‘áž¸ážáž¶áŸ†áž„ážáž data áž›áŸ†áž“áž¶áŸ†ážŠáž¾áž˜
+        d.mkdir(parents=True, exist_ok=True)                                            # áž”áž„áŸ’áž€áž¾ážážáž data áž”áž¾áž˜áž·áž“áž‘áž¶áž“áŸ‹áž˜áž¶áž“
+        probe = d / ".write_test"                                                       # áž¯áž€ážŸáž¶ážšážŸáž¶áž€áž›áŸ’áž”áž„ážŸážšážŸáŸážš
+        probe.write_text("ok", encoding="utf-8")                                        # ážŸáž¶áž€áž›áŸ’áž”áž„ážŸážšážŸáŸážšáž‘áž·áž“áŸ’áž“áž“áŸáž™
+        probe.unlink(missing_ok=True)                                                   # áž›áž»áž”áž¯áž€ážŸáž¶ážšážŸáž¶áž€áž›áŸ’áž”áž„áž…áŸ„áž›
+    except OSError:                                                                     # áž”áž¾ážážáž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž€áž¶ážšáž–áž¶ážšáž€áž¶ážšážŸážšážŸáŸážš
+        fallback = APPDATA / "data"                                                     # áž”áŸ’ážšáž¾ážáž data áž€áŸ’áž“áž»áž„ LocalAppData
+        fallback.mkdir(parents=True, exist_ok=True)                                     # áž”áž„áŸ’áž€áž¾ážážážáž€áŸ’áž“áž»áž„ LocalAppData
+        os.environ["NEONCLIPPING_DATA_DIR"] = str(fallback)                             # áž€áŸ†ážŽážáŸ‹áž¢ážáŸážšáž”ážšáž·ážŸáŸ’ážáž¶áž“ážŸáž˜áŸ’ážšáž¶áž”áŸ‹ app.py
 
 
-def main():
-    if not (HERE / "app.py").exists(): fatal("app.py not found next to DigiRGCloud.exe.")  # exe ខុស folder
-    add_ffmpeg()                                                                        # ត្រៀម ffmpeg
-    port = pick_port(); box = {"p": None}; stop = threading.Event()                     # port + ស្ថានភាព
-    if not healthy(port):                                                               # មិនទាន់មាន app រត់
-        ensure_env()                                                                    # ត្រៀម .venv
-        os.environ["NEONCLIPPING_PORT"] = str(port)                                     # ប្រាប់ app ពី port
-        log = open(HERE / "launcher.log", "ab")                                         # កត់ error ទុក
-        def run():                                                                      # supervise backend
-            while not stop.is_set():
-                box["p"] = subprocess.Popen([str(VPY), "app.py"], cwd=HERE, stdout=log, stderr=log, creationflags=NOWIN)  # បើក backend លាក់
-                if box["p"].wait() != 42: break                                         # 42 = update រួច បើកម្ដងទៀត
-        threading.Thread(target=run, daemon=True).start()                               # រត់ក្នុង thread
-        for _ in range(240):                                                            # រង់ចាំរហូត 60 វិនាទី
-            if healthy(port): break
-            time.sleep(0.25)
-        else: fatal("App did not start. See launcher.log in the app folder.")           # មិនចាប់ផ្ដើម
-    open_window(port)                                                                   # បើកផ្ទាំង (រង់ចាំបិទ)
-    stop.set()                                                                          # ផ្ទាំងបិទ → បិទ backend
-    if box["p"] and box["p"].poll() is None: box["p"].terminate()                       # បញ្ឈប់ app
+def ensure_env():                                                                       # áž•áŸ’áž‘áŸ€áž„áž•áŸ’áž‘áž¶ážáŸ‹ áž¬áž”áž„áŸ’áž€áž¾áž .venv áž”áž¾ážáŸ’ážœáŸ‡
+    if VPY.exists(): return                                                             # áž˜áž¶áž“ .venv ážšáž½áž…ážšáž¶áž›áŸ‹áž áž¾áž™
+    py = next((c for c in (["py", "-3.11"], ["py", "-3"], ["python"]) if shutil.which(c[0])), None)  # ážšáž€ Python áž€áŸ’áž“áž»áž„áž˜áŸ‰áž¶ážŸáŸŠáž¸áž“
+    if not py: fatal("ážšáž€áž˜áž·áž“ážƒáž¾áž‰ Python 3.10+ áž‘áŸáŸ” ážŸáž¼áž˜ážŠáŸ†áž¡áž¾áž„ážáž¶áž˜ Setup.exe áž‡áž¶áž˜áž»áž“ážŸáž·áž“áŸ”")       # áž‡áž¼áž“ážŠáŸ†ážŽáž¹áž„áž”áž¾áž‚áŸ’áž˜áž¶áž“ Python
+    subprocess.check_call(py + ["-m", "venv", str(HERE / ".venv")], cwd=HERE, creationflags=NEWCON)  # áž”áž„áŸ’áž€áž¾áž .venv ážáŸ’áž˜áž¸
+    subprocess.check_call([str(VPY), "-m", "pip", "install", "-r", "requirements.txt"], cwd=HERE, creationflags=NEWCON)  # ážŠáŸ†áž¡áž¾áž„áž€áž‰áŸ’áž…áž”áŸ‹
 
 
-if __name__ == "__main__":
-    main()
+def healthy(port):                                                                      # áž–áž·áž“áž·ážáŸ’áž™ážáž¶ Backend áž†áŸ’áž›áž¾áž™ážáž”áž¬áž“áŸ…
+    try:                                                                                # ážŸáž¶áž€áž›áŸ’áž”áž„áž—áŸ’áž‡áž¶áž”áŸ‹áž‘áŸ… /healthz
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:  # áž•áŸ’áž‰áž¾ážŸáŸ†ážŽáž¾ HTTP áž€áŸ’áž“áž»áž„ážŸáŸ’ážšáž»áž€
+            return r.status == 200                                                      # ážáŸ’ážšáž¡áž”áŸ‹ True áž”áž¾ Backend ážŠáž¾ážšáž›áŸ’áž¢
+    except Exception:                                                                   # áž”áž¾áž˜áž·áž“áž‘áž¶áž“áŸ‹áž¢áž¶áž…áž—áŸ’áž‡áž¶áž”áŸ‹áž”áž¶áž“
+        return False                                                                    # ážáŸ’ážšáž¡áž”áŸ‹ False
+
+
+def pick_port():                                                                        # áž‡áŸ’ážšáž¾ážŸážšáž¾ážŸ Port áž‘áŸ†áž“áŸážšážŸáž˜áŸ’ážšáž¶áž”áŸ‹ Backend
+    p = int(os.environ.get("NEONCLIPPING_PORT", "8770"))                                # áž™áž€ Port 8770 áž‡áž¶áž›áŸ†áž“áž¶áŸ†ážŠáž¾áž˜
+    if healthy(p): return p                                                             # áž”áŸ’ážšáž¾ Port áž“áŸáŸ‡áž”áž¾áž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž€áŸ†áž–áž»áž„ážšážáŸ‹ážŸáŸ’ážšáž¶áž”áŸ‹
+    with socket.socket() as s:                                                          # áž”áž„áŸ’áž€áž¾áž Socket ážŸáž¶áž€áž›áŸ’áž”áž„ Port
+        try:                                                                            # ážŸáž¶áž€áž›áŸ’áž”áž„áž…áž„áž—áŸ’áž‡áž¶áž”áŸ‹ Port
+            s.bind(("127.0.0.1", p))                                                    # áž–áž·áž“áž·ážáŸ’áž™ážáž¶ Port áž‘áŸ†áž“áŸážš
+            return p                                                                    # áž”áŸ’ážšáž¾ Port 8770
+        except OSError:                                                                 # áž”áž¾ Port 8770 áž‡áž¶áž”áŸ‹ážšážœáž›áŸ‹
+            s.close()                                                                   # áž”áž·áž‘ Socket áž…áž¶ážŸáŸ‹
+            t = socket.socket()                                                         # áž”áž„áŸ’áž€áž¾áž Socket ážáŸ’áž˜áž¸
+            t.bind(("127.0.0.1", 0))                                                    # ážŸáŸ’áž“áž¾ážŸáž»áŸ† Port áž‘áŸ†áž“áŸážšáž–áž¸ Windows
+            q = t.getsockname()[1]                                                      # áž‘áž‘áž½áž›áž™áž€áž›áŸáž Port áž‘áŸ†áž“áŸážš
+            t.close()                                                                   # áž”áž·áž‘ Socket
+            return q                                                                    # áž”áŸ’ážšáž¾ Port áž‘áŸ†áž“áŸážšážáŸ’áž˜áž¸
+
+
+def kill_tree(proc):                                                                    # áž”áž·áž‘ážŠáŸ†ážŽáž¾ážšáž€áž¶ážš Backend áž“áž·áž„áž€áž¼áž“áž‘áž¶áŸ†áž„áž¢ážŸáŸ‹
+    if not proc or proc.poll() is not None: return                                      # áž˜áž·áž“áž”áž¶áž…áŸ‹áž’áŸ’ážœáž¾áž¢áŸ’ážœáž¸áž”áž¾áž”áž·áž‘ážšáž½áž…áž áž¾áž™
+    try:                                                                                # áž”áŸ’ážšáž¾ taskkill ážŠáž¾áž˜áŸ’áž”áž¸áž•áŸ’ážáž¶áž…áŸ‹ Process Tree
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN)  # áž”áž·áž‘áž‘áž¶áŸ†áž„áž¢ážŸáŸ‹
+    except Exception:                                                                   # áž”áž¾ taskkill áž˜áž¶áž“áž”áž‰áŸ’áž áž¶
+        try: proc.terminate()                                                           # áž”áž·áž‘ážáž¶áž˜ážœáž·áž’áž¸áž’áž˜áŸ’áž˜ážáž¶
+        except Exception: pass                                                          # ážšáŸ†áž›áž„áž”áž¾áž”áž·áž‘ážšáž½áž…áž áž¾áž™
+
+
+def read_log_tail(n=20):                                                                # áž¢áž¶áž“áž€áŸ†ážŽážáŸ‹ážáŸ’ážšáž¶áž€áŸ†áž áž»ážŸáž…áž»áž„áž€áŸ’ážšáŸ„áž™áž–áž¸ log
+    try:                                                                                # áž”áž¾áž€áž¯áž€ážŸáž¶ážš launcher.log
+        lines = LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()     # áž¢áž¶áž“áž‚áŸ’ážšáž”áŸ‹áž”áž“áŸ’áž‘áž¶ážáŸ‹áž‡áž¶áž¢áž€áŸ’ážŸážš
+        return "\n".join(lines[-n:])                                                    # áž™áž€ážáŸ‚ n áž”áž“áŸ’áž‘áž¶ážáŸ‹áž…áž»áž„áž€áŸ’ážšáŸ„áž™
+    except Exception:                                                                   # áž”áž¾áž˜áž·áž“áž¢áž¶áž…áž¢áž¶áž“áž¯áž€ážŸáž¶ážšáž”áž¶áž“
+        return "(áž˜áž·áž“áž¢áž¶áž…áž¢áž¶áž“ launcher.log áž”áž¶áž“áž‘áŸ)"                                           # ážŸáž¶ážšáž‡áŸ†áž“áž½ážŸ
+
+
+def crash():                                                                            # áž”áž„áŸ’áž áž¶áž‰áž€áŸ†áž áž»ážŸáž–áŸáž› Backend áž‚áž¶áŸ†áž„áž—áŸ’áž›áž¶áž˜áŸ—
+    tail = read_log_tail(18)                                                            # áž‘áž¶áž‰áž™áž€áž€áŸ†áž áž»ážŸ 18 áž”áž“áŸ’áž‘áž¶ážáŸ‹áž…áž»áž„áž€áŸ’ážšáŸ„áž™
+    fatal(f"Backend áž˜áž·áž“áž¢áž¶áž…ážŠáŸ†ážŽáž¾ážšáž€áž¶ážšáž”áž¶áž“áž‘áŸ (ážŸáž¼áž˜áž–áž·áž“áž·ážáŸ’áž™áž€áŸ†áž áž»ážŸážáž¶áž„áž€áŸ’ážšáŸ„áž˜)áŸ–\n\n{tail}")           # áž”áž„áŸ’áž áž¶áž‰áž•áŸ’áž‘áž¶áŸ†áž„áž€áŸ†áž áž»ážŸáž–áž·ážáž”áŸ’ážšáž¶áž€ážŠ
+
+
+def open_window(port, box):                                                             # áž”áž¾áž€áž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸ Desktop áž•áŸ’áž‘áž¶áž›áŸ‹ážáŸ’áž›áž½áž“
+    url = f"http://127.0.0.1:{port}/"                                                   # áž¢áž¶ážŸáž™ážŠáŸ’áž‹áž¶áž“áž•áŸ’áž‘áŸƒáž€áŸ’áž“áž»áž„ (áž¢áŸ’áž“áž€áž”áŸ’ážšáž¾áž˜áž·áž“ážƒáž¾áž‰)
+    PROFILE.mkdir(parents=True, exist_ok=True)                                          # áž”áž„áŸ’áž€áž¾ážážážáž‘áž·áž“áŸ’áž“áž“áŸáž™áž•áŸ’áž‘áž¶áŸ†áž„
+    try:                                                                                # ážŸáž¶áž€áž›áŸ’áž”áž„áž”áž¾áž€ážáž¶áž˜ pywebview (WebView2)
+        import webview                                                                  # áž“áž¶áŸ†áž…áž¼áž›áž”ážŽáŸ’ážŽáž¶áž›áŸáž™ pywebview
+        webview.create_window(TITLE, url, width=1280, height=820, min_size=(960, 640))  # áž”áž„áŸ’áž€áž¾ážáž•áŸ’áž‘áž¶áŸ†áž„áž‚áŸ’áž˜áž¶áž“ Address Bar
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(PROFILE))  # ážŠáŸ†ážŽáž¾ážšáž€áž¶ážšáž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+        return                                                                          # áž…áŸáž‰áž–áŸáž›áž¢áŸ’áž“áž€áž”áŸ’ážšáž¾áž”áž·áž‘áž•áŸ’áž‘áž¶áŸ†áž„
+    except Exception as e:                                                              # áž”áž¾áž˜áŸ‰áž¶ážŸáŸŠáž¸áž“ážáŸ’ážœáŸ‡ WebView2 Runtime
+        with open(LOG_PATH, "a", encoding="utf-8") as f:                                # áž€ážáŸ‹ážáŸ’ážšáž¶áž áŸážáž»áž•áž›áž…áž¼áž› log
+            f.write(f"[window-fallback] pywebview unavailable: {e}\n")                  # ážšáž€áŸ’ážŸáž¶áž‘áž»áž€áž€áŸ†áž áž»ážŸ WebView2
+    b = next((x for x in BROWSERS if os.path.exists(x)), None)                          # ážŸáŸ’ážœáŸ‚áž„ážšáž€ Edge áž¬ Chrome áž€áŸ’áž“áž»áž„áž˜áŸ‰áž¶ážŸáŸŠáž¸áž“
+    if not b: fatal("ážáŸ’ážšáž¼ážœáž€áž¶ážš Microsoft Edge WebView2 Runtime áž¬ Edge/Chrome ážŠáž¾áž˜áŸ’áž”áž¸áž”áž¾áž€áž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸áŸ”")  # áž”áž¾áž‚áŸ’áž˜áž¶áž“áž‘áž¶áŸ†áž„áž¢ážŸáŸ‹
+    cmd = [b, f"--app={url}", f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--window-size=1280,820"]  # áž”áž¾áž€áž‡áž¶ App Mode
+    box["w"] = subprocess.Popen(cmd)                                                    # áž”áž¾áž€áž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž‚áŸ’áž˜áž¶áž“ Tab
+    box["w"].wait()                                                                     # ážšáž„áŸ‹áž…áž¶áŸ†ážšáž áž¼ážážŠáž›áŸ‹áž¢áŸ’áž“áž€áž”áŸ’ážšáž¾áž”áž·áž‘áž•áŸ’áž‘áž¶áŸ†áž„
+    while healthy(port):                                                                # ážšáž€áŸ’ážŸáž¶ Backend áž±áŸ’áž™ážšážáŸ‹áž”áž¾ Edge áž”áž‰áŸ’áž‡áž¼áž“áž•áŸ’áž‘áž¶áŸ†áž„áž‘áŸ… Process áž˜áŸ
+        time.sleep(1.0)                                                                 # áž–áž·áž“áž·ážáŸ’áž™ážšáŸ€áž„ážšáž¶áž›áŸ‹ 1 ážœáž·áž“áž¶áž‘áž¸
+
+
+def main():                                                                             # áž¢áž“áž»áž‚áž˜áž“áŸáž…áž¶áž”áŸ‹áž•áŸ’ážáž¾áž˜áž˜áŸážšáž”ážŸáŸ‹áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+    if not (HERE / "app.py").exists(): fatal("ážšáž€áž˜áž·áž“ážƒáž¾áž‰ app.py áž“áŸ…áž‡áž¶áž”áŸ‹ DigiRGCloud.exe áž‘áŸáŸ”")  # áž•áŸ’áž‘áŸ€áž„áž•áŸ’áž‘áž¶ážáŸ‹áž‘áž¸ážáž¶áŸ†áž„áž¯áž€ážŸáž¶ážš
+    add_ffmpeg()                                                                        # áž€áŸ†ážŽážáŸ‹ PATH ážŸáž˜áŸ’ážšáž¶áž”áŸ‹ FFmpeg
+    ensure_data_dir()                                                                   # áž•áŸ’áž‘áŸ€áž„áž•áŸ’áž‘áž¶ážáŸ‹ážážáž‘áž·áž“áŸ’áž“áž“áŸáž™ data
+    port = pick_port()                                                                  # áž‡áŸ’ážšáž¾ážŸážšáž¾ážŸ Port áž‘áŸ†áž“áŸážš
+    box = {"p": None, "w": None}                                                        # ážšáž€áŸ’ážŸáž¶áž‘áž»áž€ Process ážšáž”ážŸáŸ‹ Backend áž“áž·áž„áž•áŸ’áž‘áž¶áŸ†áž„
+    stop = threading.Event()                                                            # ážŸáž‰áŸ’áž‰áž¶áž”áž‰áŸ’ážˆáž”áŸ‹áž–áŸáž›áž”áž·áž‘áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+    if not healthy(port):                                                               # áž”áž¾ Backend áž˜áž·áž“áž‘áž¶áž“áŸ‹ážŠáŸ†ážŽáž¾ážšáž€áž¶ážš
+        ensure_env()                                                                    # áž–áž·áž“áž·ážáŸ’áž™áž”ážšáž·ážŸáŸ’ážáž¶áž“ .venv
+        os.environ["NEONCLIPPING_PORT"] = str(port)                                     # áž”áž‰áŸ’áž‡áž¼áž“áž›áŸáž Port áž‘áŸ… app.py
+        log = open(LOG_PATH, "wb", buffering=0)                                         # áž”áž¾áž€ log áž‚áŸ’áž˜áž¶áž“ Buffer ážŠáž¾áž˜áŸ’áž”áž¸áž€áž»áŸ†áž±áŸ’áž™áž”áž¶ážáŸ‹ Error
+        log.write(f"\n=== Start {time.strftime('%Y-%m-%d %H:%M:%S')} (port={port}) ===\n".encode("utf-8"))  # áž€ážáŸ‹áž˜áŸ‰áŸ„áž„áž…áž¶áž”áŸ‹áž•áŸ’ážáž¾áž˜
+        def run():                                                                      # ážƒáŸ’áž›áž¶áŸ†áž˜áž¾áž›ážŠáŸ†ážŽáž¾ážšáž€áž¶ážš Backend
+            while not stop.is_set():                                                    # áž”áž“áŸ’ážážŠáŸ†ážŽáž¾ážšáž€áž¶ážšážšáž áž¼ážážŠáž›áŸ‹áž”áž·áž‘áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+                env = os.environ.copy()                                                 # áž…áž˜áŸ’áž›áž„áž¢ážáŸážšáž”ážšáž·ážŸáŸ’ážáž¶áž“áž”áž…áŸ’áž…áž»áž”áŸ’áž”áž“áŸ’áž“
+                env["PYTHONUNBUFFERED"] = "1"                                           # áž”áž„áŸ’ážáŸ†áž±áŸ’áž™ Python áž”áž‰áŸ’áž…áŸáž‰ Error áž—áŸ’áž›áž¶áž˜áŸ—
+                box["p"] = subprocess.Popen([str(VPY), "-u", "app.py"], cwd=HERE, env=env, stdout=log, stderr=log, creationflags=NOWIN)  # áž”áž¾áž€ app.py áž›áž¶áž€áŸ‹
+                code = box["p"].wait()                                                  # ážšáž„áŸ‹áž…áž¶áŸ†áž›áž‘áŸ’áž’áž•áž›áž–áŸáž› app.py áž”áž·áž‘
+                if stop.is_set(): break                                                 # ážˆáž”áŸ‹áž”áž¾áž¢áŸ’áž“áž€áž”áŸ’ážšáž¾áž”áž·áž‘áž€áž˜áŸ’áž˜ážœáž·áž’áž¸ážŠáŸ„áž™ážáŸ’áž›áž½áž“áž¯áž„
+                if code != 42: crash()                                                  # áž”áž¾áž€áž¼ážŠáž˜áž·áž“áž˜áŸ‚áž“ 42 (Auto-Update) áž‚ážºáž˜áž¶áž“áž”áž‰áŸ’áž áž¶
+        threading.Thread(target=run, daemon=True).start()                               # ážŠáŸ†ážŽáž¾ážšáž€áž¶ážš Backend áž€áŸ’áž“áž»áž„ Thread áž•áŸ’ážŸáŸáž„
+        for _ in range(240):                                                            # ážšáž„áŸ‹áž…áž¶áŸ†ážšáž áž¼ážážŠáž›áŸ‹ 60 ážœáž·áž“áž¶áž‘áž¸áž±áŸ’áž™ Server ážšáž½áž…ážšáž¶áž›áŸ‹
+            if healthy(port): break                                                     # ážˆáž”áŸ‹ážšáž„áŸ‹áž…áž¶áŸ†áž–áŸáž› Server áž†áŸ’áž›áž¾áž™ážáž” OK
+            if box["p"] and box["p"].poll() is not None and box["p"].returncode != 42: crash()  # áž”áž„áŸ’áž áž¶áž‰ Error áž—áŸ’áž›áž¶áž˜áž”áž¾ app.py áž‚áž¶áŸ†áž„
+            time.sleep(0.25)                                                            # ážšáž„áŸ‹áž…áž¶áŸ† 0.25 ážœáž·áž“áž¶áž‘áž¸áž˜áŸ’ážáž„
+        else:                                                                           # áž”áž¾áž•áž»áž 60 ážœáž·áž“áž¶áž‘áž¸áž áž¾áž™áž“áŸ…ážáŸ‚áž˜áž·áž“áž†áŸ’áž›áž¾áž™ážáž”
+            kill_tree(box["p"])                                                         # áž”áž·áž‘ Process ážŠáŸ‚áž›áž‡áž¶áž”áŸ‹áž‚áž¶áŸ†áž„
+            fatal(f"áž€áž˜áŸ’áž˜ážœáž·áž’áž¸áž˜áž·áž“áž†áŸ’áž›áž¾áž™ážáž”áž€áŸ’áž“áž»áž„ 60 ážœáž·áž“áž¶áž‘áž¸áŸ” áž€áŸ†ážŽážáŸ‹ážáŸ’ážšáž¶áŸ–\n\n{read_log_tail(18)}")     # áž”áž„áŸ’áž áž¶áž‰áž€áŸ†áž áž»ážŸáž…áž»áž„áž€áŸ’ážšáŸ„áž™
+    open_window(port, box)                                                              # áž”áž¾áž€áž•áŸ’áž‘áž¶áŸ†áž„áž€áž˜áŸ’áž˜ážœáž·áž’áž¸ Desktop
+    stop.set()                                                                          # áž€áŸ†ážŽážáŸ‹ážŸáž‰áŸ’áž‰áž¶áž”áž·áž‘áž€áž˜áŸ’áž˜ážœáž·áž’áž¸
+    kill_tree(box["p"])                                                                 # áž”áž·áž‘ Backend áž‘áž¶áŸ†áž„áž¢ážŸáŸ‹áž€áž»áŸ†áž±áŸ’áž™ážŸáž›áŸ‹áž€áŸ’áž“áž»áž„ Task Manager
+
+
+if __name__ == "__main__":                                                              # áž…áŸ†ážŽáž»áž…áž…áž¶áž”áŸ‹áž•áŸ’ážáž¾áž˜áž–áŸáž›áž”áž¾áž€ .exe
+    main()                                                                              # áž áŸ…áž¢áž“áž»áž‚áž˜áž“áŸ main
