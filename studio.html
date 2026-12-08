@@ -66,7 +66,8 @@
       </div>
 
       <div class="pm-clear-group">
-        <select id="pmClearMode" class="pm-mode-select" title="Safe Temp clears broken temp files; Full Reset resets channel cache to 0%">
+        <button type="button" class="pm-btn pm-btn-del-proc" id="btnChannelDeleteProcessing" data-action="delete-processing" title="Delete active processing only (keeps channel saved & memorizes step in cache for fast resume)" style="background:rgba(244,63,94,.16);border:1px solid rgba(244,63,94,.45);color:#fda4af" disabled>🗑 Delete Processing</button>
+<select id="pmClearMode" class="pm-mode-select" title="Safe Temp clears broken temp files; Full Reset resets channel cache to 0%">
           <option value="safe">Safe Temp</option>
           <option value="full">Full Reset</option>
         </select>

@@ -1157,7 +1157,7 @@ async function init(){try{await loadAll();await syncLivePipelineStatus();renderO
         lbl.classList.remove("has-selection");
       }
     }
-    ["btnChannelRunNow", "btnChannelPause", "btnChannelResume", "btnChannelRetry", "btnChannelClearCache"].forEach((id) => {
+    ["btnChannelRunNow", "btnChannelPause", "btnChannelResume", "btnChannelRetry", "btnChannelDeleteProcessing", "btnChannelClearCache"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.disabled = !sel;
     });
@@ -1400,6 +1400,9 @@ async function init(){try{await loadAll();await syncLivePipelineStatus();renderO
         } else if (action === "retry") {
           const r = await api(`/channels/${cid}/retry`, { method: "POST" });
           toast(r.message || "Retrying failed step...");
+        } else if (action === "delete-processing") {
+          const r = await api(`/channels/${cid}/delete-processing`, { method: "POST" });
+          toast(r.message || "Deleted active processing & memorized step in cache.");
         } else if (action === "clear-channel") {
           const mode = document.getElementById("pmClearMode")?.value || "safe";
           const r = await api(`/channels/${cid}/clear-cache`, {

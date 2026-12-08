@@ -1387,3 +1387,170 @@ def attach_studio(app, data_dir):
                 return randomize_channel_processing_prefs(c, cid, has_facecam=has_facecam)
         except KeyError as exc:
             raise HTTPException(404, str(exc))
+
+    # --- Memorized Delete Processing & Fast-Resume Cache ---
+    def _ensure_memorized_table(c):
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS memorized_processing_cache (
+                channel_id TEXT PRIMARY KEY,
+                snapshot_json TEXT NOT NULL,
+                saved_at REAL NOT NULL
+            )
+        """)
+
+    def _memorize_dir() -> Path:
+        d = Path(data_dir) / "cache" / "memorized"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _save_memorized_checkpoint(c, cid: str) -> dict:
+        _ensure_memorized_table(c)
+        snap = {
+            "channel_id": cid,
+            "current_step": 1,
+            "progress": 0,
+            "layout": "splite50",
+            "publish_mode": "auto_usa_peak",
+            "status_message": "",
+            "saved_at": time.time(),
+        }
+        try:
+            row = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+            if row:
+                rd = dict(row)
+                for k in ("layout", "publish_mode", "keywords", "idol_url", "yt_channel_id", "name"):
+                    if k in rd and rd[k] is not None:
+                        snap[k] = rd[k]
+        except Exception:
+            pass
+        try:
+            st_row = c.execute("SELECT * FROM channel_processing_state WHERE channel_id=?", (cid,)).fetchone()
+            if st_row:
+                sd = dict(st_row)
+                for k in (
+                    "current_step",
+                    "progress",
+                    "layout",
+                    "publish_mode",
+                    "status_message",
+                    "source_url",
+                    "source_path",
+                    "transcript_path",
+                    "facecam_json",
+                    "stage_timings_json",
+                ):
+                    if k in sd and sd[k] is not None:
+                        snap[k] = sd[k]
+        except Exception:
+            pass
+        snap["saved_at"] = time.time()
+        raw = json.dumps(snap, ensure_ascii=False)
+        c.execute(
+            "INSERT OR REPLACE INTO memorized_processing_cache(channel_id, snapshot_json, saved_at) VALUES(?,?,?)",
+            (cid, raw, snap["saved_at"]),
+        )
+        (_memorize_dir() / f"{cid}.json").write_text(raw, encoding="utf-8")
+        return snap
+
+    def _load_memorized_checkpoint(c, cid: str) -> dict | None:
+        _ensure_memorized_table(c)
+        row = c.execute("SELECT snapshot_json FROM memorized_processing_cache WHERE channel_id=?", (cid,)).fetchone()
+        if row and row[0]:
+            try:
+                return json.loads(row[0])
+            except Exception:
+                pass
+        fp = _memorize_dir() / f"{cid}.json"
+        if fp.is_file():
+            try:
+                return json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return None
+
+    def _purge_memorized_checkpoint(c, cid: str | None = None) -> int:
+        _ensure_memorized_table(c)
+        if cid:
+            cur = c.execute("DELETE FROM memorized_processing_cache WHERE channel_id=?", (cid,))
+            (_memorize_dir() / f"{cid}.json").unlink(missing_ok=True)
+            return cur.rowcount or 0
+        cur = c.execute("DELETE FROM memorized_processing_cache")
+        for f in _memorize_dir().glob("*.json"):
+            f.unlink(missing_ok=True)
+        return cur.rowcount or 0
+
+    @app.post('/studio-api/channels/{cid}/delete-processing')
+    def api_channel_delete_processing(cid: str):
+        with conn() as c:
+            ch = c.execute("SELECT id, name FROM channels WHERE id=?", (cid,)).fetchone()
+            if not ch:
+                raise HTTPException(404, "Channel not found")
+            snap = _save_memorized_checkpoint(c, cid)
+            try:
+                c.execute(
+                    "UPDATE channel_processing_state SET status='ready', current_step=1, progress=0, has_error=0, retry_count=0, status_message=? WHERE channel_id=?",
+                    (
+                        f"⚡ Memorized Step 0{snap.get('current_step', 1)} ({snap.get('progress', 0)}%) in Cache — Fast resume ready",
+                        cid,
+                    ),
+                )
+            except Exception:
+                pass
+            c.commit()
+        try:
+            api_channel_pause(cid)
+        except Exception:
+            pass
+        step_num = snap.get("current_step", 1)
+        prog = snap.get("progress", 0)
+        return {
+            "ok": True,
+            "channel_id": cid,
+            "memorized": snap,
+            "message": f"Deleted active processing for {ch['name']} (channel saved) & memorized Step 0{step_num} ({prog}%) in Cache!",
+        }
+
+    @app.middleware("http")
+    async def _memorized_checkpoint_middleware(request: Request, call_next):
+        path = request.url.path
+        if request.method == "POST" and path.startswith("/studio-api/channels/"):
+            parts = path.split("/")
+            if len(parts) == 5 and parts[4] in ("run-now", "resume"):
+                cid = parts[3]
+                try:
+                    with conn() as c:
+                        snap = _load_memorized_checkpoint(c, cid)
+                        if snap:
+                            c.execute(
+                                "UPDATE channel_processing_state SET current_step=?, progress=?, layout=COALESCE(?, layout), publish_mode=COALESCE(?, publish_mode), status_message=? WHERE channel_id=?",
+                                (
+                                    int(snap.get("current_step") or 1),
+                                    int(snap.get("progress") or 0),
+                                    snap.get("layout"),
+                                    snap.get("publish_mode"),
+                                    f"⚡ Fast-resuming from memorized Step 0{snap.get('current_step', 1)} ({snap.get('progress', 0)}%)...",
+                                    cid,
+                                ),
+                            )
+                            c.commit()
+                except Exception:
+                    pass
+        response = await call_next(request)
+        if request.method == "POST":
+            if path.startswith("/studio-api/channels/") and path.endswith("/clear-cache"):
+                parts = path.split("/")
+                if len(parts) == 5:
+                    try:
+                        with conn() as c:
+                            _purge_memorized_checkpoint(c, parts[3])
+                            c.commit()
+                    except Exception:
+                        pass
+            elif path == "/studio-api/cache/master-clear":
+                try:
+                    with conn() as c:
+                        _purge_memorized_checkpoint(c, None)
+                        c.commit()
+                except Exception:
+                    pass
+        return response
