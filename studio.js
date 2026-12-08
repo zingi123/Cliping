@@ -877,7 +877,6 @@ async function openChannel(id){
   $('detail-connect-studio').onclick=async()=>{
     try{
       const res=await api('/oauth/google/start',{method:'POST',body:JSON.stringify({purpose:'channel',channel_id:id})});
-      startOauthPopupWatcher({purpose:'channel',target_channel_id:id});
       window.open(res.auth_url,'google_oauth_popup','width=540,height=680');
     }catch(e){toast(e.message)}
   };
