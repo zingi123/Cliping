@@ -718,6 +718,7 @@ def attach_studio(app, data_dir):
 
     @app.post('/studio-api/oauth/google/start')
     def api_google_oauth_start(b: dict, request: Request):
+        import webbrowser
         base = str(request.base_url).rstrip('/')
         redirect_uri = f"{base}/studio-api/oauth/google/callback"
         try:
@@ -739,8 +740,21 @@ def attach_studio(app, data_dir):
 
     @app.get('/studio-api/oauth/google/callback')
     def api_google_oauth_callback(state: str = '', code: str = '', error: str = ''):
+        import traceback
+
+        def _focus_win():
+            try:
+                import ctypes
+                u32 = ctypes.windll.user32
+                hwnd = u32.FindWindowW(None, "DigiRGCloud")
+                if hwnd:
+                    u32.ShowWindow(hwnd, 9)
+                    u32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
         if error:
-            _focus_desktop_window()
+            _focus_win()
             return HTMLResponse(f"<h3>Google OAuth Cancelled: {error}</h3><script>window.close();</script>")
         try:
             with conn() as c:
@@ -772,7 +786,7 @@ def attach_studio(app, data_dir):
                         set_verification_status(c, 'channel_oauth', target_cid, True, f"Studio OAuth: {row['email']}", dict(row))
                 c.commit()
             result['auto_confirmed'] = True
-            _focus_desktop_window()
+            _focus_win()
             payload_json = json.dumps(result)
             return HTMLResponse(
                 f"""<!doctype html><html><body style="background:#080B16;color:#fff;font-family:sans-serif;padding:36px;text-align:center">
@@ -788,8 +802,9 @@ def attach_studio(app, data_dir):
                 </script></body></html>"""
             )
         except Exception as exc:
-            _focus_desktop_window()
-            return HTMLResponse(f"<h3>OAuth Error: {exc}</h3>")
+            traceback.print_exc()
+            _focus_win()
+            return HTMLResponse(f"<body style='background:#080B16;color:#ff9baa;font-family:sans-serif;padding:24px'><h3>OAuth Error: {exc}</h3></body>")
 
     @app.get('/studio-api/oauth/google/latest-unconfirmed')
     def api_google_oauth_latest_unconfirmed(since: float = 0):
