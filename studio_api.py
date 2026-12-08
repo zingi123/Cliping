@@ -737,27 +737,70 @@ def attach_studio(app, data_dir):
         except Exception as exc:
             raise HTTPException(400, str(exc))
 
+
+def _focus_desktop_window(title: str = "DigiRGCloud") -> None:
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
     @app.get('/studio-api/oauth/google/callback')
     def api_google_oauth_callback(state: str = '', code: str = '', error: str = ''):
         if error:
+            _focus_desktop_window()
             return HTMLResponse(f"<h3>Google OAuth Cancelled: {error}</h3><script>window.close();</script>")
         try:
             with conn() as c:
                 result = finish_google_oauth_callback(c, Path(data_dir), state=state, code=code)
+                acct_id = result['account_id']
+                purpose = result['purpose']
+                target_cid = str(result.get('target_channel_id') or '').strip()
+                root_folder = str(result.get('root_folder_name') or 'AutoClipping_Channels').strip()
+                c.execute('UPDATE verified_google_accounts SET confirmed_by_user=1 WHERE id=?', (acct_id,))
+                if purpose == 'drive':
+                    connect_drive(c, Path(data_dir), account_email=result['email'], root_folder_name=root_folder, connected=True)
+                    set_verification_status(c, 'drive', 'primary', True, f"Verified Drive: {result['email']}", result)
+                elif purpose in ('channel', 'discover_channels') and target_cid:
+                    row = c.execute('SELECT * FROM verified_google_accounts WHERE id=?', (acct_id,)).fetchone()
+                    if row:
+                        token_data = json.loads(Path(row['token_path']).read_text(encoding='utf-8'))
+                        save_channel_oauth_token(c, Path(data_dir), target_cid, token_data)
+                        disc = json.loads(row['channels_json'] or '[]')
+                        ch_row = c.execute('SELECT * FROM channels WHERE id=?', (target_cid,)).fetchone()
+                        matched = next((x for x in disc if ch_row and x.get('yt_channel_id') == ch_row['yt_channel_id']), disc[0] if disc else None)
+                        if matched:
+                            c.execute(
+                                'UPDATE channels SET name=?, url=?, yt_channel_id=?, handle=?, avatar_url=?, description=?, owner_email=? WHERE id=?',
+                                (matched['title'], matched['channel_url'], matched['yt_channel_id'], matched.get('custom_url', ''), matched.get('avatar_url', ''), matched.get('description', ''), row['email'], target_cid),
+                            )
+                            set_verification_status(c, 'channel', target_cid, True, f"Verified via Gmail: {row['email']}", matched)
+                        else:
+                            c.execute('UPDATE channels SET owner_email=? WHERE id=?', (row['email'], target_cid))
+                        set_verification_status(c, 'channel_oauth', target_cid, True, f"Studio OAuth: {row['email']}", dict(row))
+                c.commit()
+            result['auto_confirmed'] = True
+            _focus_desktop_window()
             payload_json = json.dumps(result)
             return HTMLResponse(
-                f"""<!doctype html><html><body style="background:#080B16;color:#fff;font-family:sans-serif;padding:24px;text-align:center">
-                <h2>Google Account Verified</h2>
-                <p>{result['email']}</p>
-                <p>Returning to AutoClipping Studio for confirmation...</p>
+                f"""<!doctype html><html><body style="background:#080B16;color:#fff;font-family:sans-serif;padding:36px;text-align:center">
+                <h2 style="color:#4ade80">&#10004; Gmail Verified &amp; Auto-Confirmed</h2>
+                <p style="font-size:18px;font-weight:bold">{result['email']}</p>
+                <p style="color:#94a3b8">Connected to DigiRGCloud automatically. You can close this browser tab now.</p>
+                <button onclick="window.close()" style="margin-top:16px;padding:10px 22px;border-radius:8px;border:none;background:#6366f1;color:#fff;font-size:15px;cursor:pointer">Close Tab</button>
                 <script>
                   if (window.opener) {{
                     window.opener.postMessage({{ type: 'GOOGLE_OAUTH_VERIFIED', payload: {payload_json} }}, '*');
                   }}
-                  setTimeout(() => window.close(), 700);
+                  setTimeout(() => {{ try {{ window.close(); }} catch(e) {{}} }}, 600);
                 </script></body></html>"""
             )
         except Exception as exc:
+            _focus_desktop_window()
             return HTMLResponse(f"<h3>OAuth Error: {exc}</h3>")
 
     @app.get('/studio-api/oauth/google/latest-unconfirmed')
@@ -765,7 +808,7 @@ def attach_studio(app, data_dir):
         with conn() as c:
             ensure_verify_tables(c)
             row = c.execute(
-                'SELECT * FROM verified_google_accounts WHERE confirmed_by_user=0 AND verified_at > ? ORDER BY verified_at DESC LIMIT 1',
+                'SELECT * FROM verified_google_accounts WHERE verified_at > ? ORDER BY verified_at DESC LIMIT 1',
                 (since,),
             ).fetchone()
             if not row:
@@ -784,6 +827,7 @@ def attach_studio(app, data_dir):
                     'yt_channel_id': d['yt_channel_id'],
                     'yt_channel_title': d['yt_channel_title'],
                     'discovered_channels': disc,
+                    'auto_confirmed': bool(d.get('confirmed_by_user')),
                 }
             }
 

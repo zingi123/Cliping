@@ -304,6 +304,15 @@ function promptOauthConfirmModal(p) {
     _onDiscoverChannelsReady(p);
     return;
   }
+  if (p.auto_confirmed) {
+    closeModal();
+    loadAll().then(() => {
+      renderIntegrations();
+      if (active) openChannel(active.id);
+      toast(`✅ Confirmed & connected: ${p.email}`);
+    });
+    return;
+  }
   modal(`<h2>✅ Confirm Google Account Connection</h2>
     <div class="callout" style="margin:12px 0">
       <b>Google verified this account:</b>
