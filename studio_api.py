@@ -1479,6 +1479,36 @@ def attach_studio(app, data_dir):
             f.unlink(missing_ok=True)
         return cur.rowcount or 0
 
+    def _reset_channel_to_unstarted_idle(c, cid: str) -> None:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(channel_processing_state)").fetchall()}
+        defaults = {
+            "status": "idle",
+            "current_step": 1,
+            "progress": 0,
+            "elapsed_seconds": 0.0,
+            "started_at": None,
+            "finished_at": None,
+            "has_error": 0,
+            "retry_count": 0,
+            "next_retry_at": None,
+            "error_message": "",
+            "last_error": "",
+            "status_message": "",
+            "stage": "idle",
+            "active": 0,
+            "is_running": 0,
+            "paused": 0,
+            "updated_at": time.time(),
+        }
+        sets, vals = [], []
+        for k, v in defaults.items():
+            if k in cols:
+                sets.append(f"{k}=?")
+                vals.append(v)
+        if sets:
+            vals.append(cid)
+            c.execute(f"UPDATE channel_processing_state SET {', '.join(sets)} WHERE channel_id=?", vals)
+
     @app.post('/studio-api/channels/{cid}/delete-processing')
     def api_channel_delete_processing(cid: str):
         with conn() as c:
@@ -1486,30 +1516,22 @@ def attach_studio(app, data_dir):
             if not ch:
                 raise HTTPException(404, "Channel not found")
             snap = _save_memorized_checkpoint(c, cid)
-            try:
-                c.execute(
-                    "UPDATE channel_processing_state SET status='ready', current_step=1, progress=0, has_error=0, retry_count=0, status_message=? WHERE channel_id=?",
-                    (
-                        f"⚡ Memorized Step 0{snap.get('current_step', 1)} ({snap.get('progress', 0)}%) in Cache — Fast resume ready",
-                        cid,
-                    ),
-                )
-            except Exception:
-                pass
+            _reset_channel_to_unstarted_idle(c, cid)
             c.commit()
         try:
             api_channel_pause(cid)
         except Exception:
             pass
-        step_num = snap.get("current_step", 1)
-        prog = snap.get("progress", 0)
+        with conn() as c:
+            _reset_channel_to_unstarted_idle(c, cid)
+            c.commit()
         return {
             "ok": True,
             "channel_id": cid,
+            "reset_to_idle": True,
             "memorized": snap,
-            "message": f"Deleted active processing for {ch['name']} (channel saved) & memorized Step 0{step_num} ({prog}%) in Cache!",
+            "message": f"Reset {ch['name']} to unstarted idle state (checkpoint memorized in cache).",
         }
-
     @app.middleware("http")
     async def _memorized_checkpoint_middleware(request: Request, call_next):
         path = request.url.path

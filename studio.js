@@ -1402,7 +1402,19 @@ async function init(){try{await loadAll();await syncLivePipelineStatus();renderO
           toast(r.message || "Retrying failed step...");
         } else if (action === "delete-processing") {
           const r = await api(`/channels/${cid}/delete-processing`, { method: "POST" });
-          toast(r.message || "Deleted active processing & memorized step in cache.");
+          const targetRow = (pmState.rows || []).find((x) => String(x.id) === String(pmState.selectedId));
+          if (targetRow) {
+            targetRow.status = "idle";
+            targetRow.current_step = 1;
+            targetRow.progress = 0;
+            targetRow.elapsed_seconds = 0;
+            targetRow.has_error = 0;
+            targetRow.retry_count = 0;
+            targetRow.status_message = "";
+            targetRow.error_message = "";
+          }
+          if (typeof stopLiveTrackerPolling === "function") stopLiveTrackerPolling();
+          toast(r.message || "Reset to unstarted state (checkpoint saved in cache).");
         } else if (action === "clear-channel") {
           const mode = document.getElementById("pmClearMode")?.value || "safe";
           const r = await api(`/channels/${cid}/clear-cache`, {
