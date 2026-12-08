@@ -5,7 +5,7 @@
 # Plain text on purpose: you can read every line before you run it.
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'DigiRGCloud'),
-    [string]$ZipUrl = 'https://github.com/DIGIRGCLOUD/DIGIRGCLIPPINGFREE/archive/refs/heads/main.zip',
+    [string]$ZipUrl = 'https://github.com/zingi123/cliping/archive/refs/heads/main.zip',
     [string]$SourceDir = '',          # developers: copy the app from a local folder instead of downloading
     [switch]$NoStart,                 # install only, do not start the app
     [switch]$Yes,                     # answer "yes" to the optional questions (GPU libraries, Ollama)
@@ -149,6 +149,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Packages import nahi ho rahe." }
     Ok "Packages ready."
 
+    # ---- desktop app exe (built on this PC: no download / SmartScreen warning)
+    $exe = Join-Path $app 'DigiRGCloud.exe'
+    if (-not (Test-Path $exe)) {
+        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # PyInstaller writes INFO to stderr; do not treat as failure
+        & $venvPy -m pip install pyinstaller --quiet 2>&1 | Out-Null
+        $wk = Join-Path $env:TEMP 'digirg-build'
+        & $venvPy -m PyInstaller --noconfirm --clean --onefile --windowed --name DigiRGCloud --icon (Join-Path $app 'icon.ico') --distpath $app --workpath $wk --specpath $wk (Join-Path $app 'launcher.py') 2>&1 | Out-Null
+        $ErrorActionPreference = $eap
+        Remove-Item $wk -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $exe) { Ok "DigiRGCloud.exe ready." } else { Warn "exe nahi bana: Start-DigiRGCloud.bat se chalega (browser mein khulega)." }
+
     # ---- optional extras
     Step "Optional extras (pehle puchta hoon)"
     if ($hasGpu -and (Ask "NVIDIA GPU libraries (~1.2 GB) lagaun? Isse bina-captions wali videos (Twitch/MP4) ke captions tez bante hain")) {
@@ -191,7 +203,9 @@ try {
         ')',
         "cd /d `"$app`"",
         'start "" /min powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 90;$i++){try{Invoke-WebRequest -UseBasicParsing http://127.0.0.1:$env:NEONCLIPPING_PORT/healthz -TimeoutSec 2 | Out-Null; Start-Process http://127.0.0.1:$env:NEONCLIPPING_PORT; break}catch{Start-Sleep 1}}"',
-        "`"$venvPy`" app.py"
+        ':run',
+        "`"$venvPy`" app.py",
+        'if %errorlevel%==42 goto run'
     )
     Set-Content -Path $startBat -Value $bat -Encoding ASCII
     # same start script with the phone remote switched on (listens on the home network, PIN required; see README)
@@ -200,9 +214,9 @@ try {
     if (-not $NoShortcut) { try {
         $desk = [Environment]::GetFolderPath('Desktop')
         $sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk 'DigiRGCloud.lnk'))
-        $sh.TargetPath = $startBat; $sh.WorkingDirectory = $InstallDir; $sh.Description = 'DigiRGCloud - captioned 9:16 clips'; $sh.Save()
+        if (Test-Path $exe) { $sh.TargetPath = $exe; $sh.WorkingDirectory = $app; $sh.IconLocation = "$exe,0" } else { $sh.TargetPath = $startBat; $sh.WorkingDirectory = $InstallDir }; $sh.Description = 'DigiRGCloud - captioned 9:16 clips'; $sh.Save()
         $sh2 = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk 'DigiRGCloud (phone access).lnk'))
-        $sh2.TargetPath = $phoneBat; $sh2.WorkingDirectory = $InstallDir; $sh2.Description = 'DigiRGCloud with phone remote (same Wi-Fi, PIN)'; $sh2.Save()
+        $sh2.TargetPath = $phoneBat; $sh2.WorkingDirectory = $InstallDir; $sh2.Description = 'DigiRGCloud with phone remote (same Wi-Fi, PIN)'; if (Test-Path (Join-Path $InstallDir 'icon.ico')) { $sh2.IconLocation = (Join-Path $InstallDir 'icon.ico') }; $sh2.Save()
         Ok "Desktop pe 'DigiRGCloud' shortcut ban gaya."
         Ok "Desktop pe 'DigiRGCloud (phone access)' shortcut bhi ban gaya: phone se live clipping control karne ke liye."
     } catch { Warn "Desktop shortcut nahi ban paya. Start file: $startBat" } }
@@ -217,7 +231,7 @@ try {
     if (-not $NoStart) {
         Say "App start ho raha hai..."
         $env:Path = $(if ($ffbin) { "$ffbin;" } else { '' }) + $env:Path
-        Start-Process -FilePath $startBat -WindowStyle Minimized
+        if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $app } else { Start-Process -FilePath $startBat -WindowStyle Minimized }
         Write-Host "  Browser kuch second mein khul jayega. Agar nahi khula: http://127.0.0.1:8770"
     }
 } catch {
@@ -226,6 +240,6 @@ try {
     Write-Host "  SETUP FAIL HUA" -ForegroundColor Red
     Write-Host "  Wajah: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "  Log file: $log"
-    Write-Host "  Madad: ye log aur error kisi AI agent (Claude/ChatGPT) ko dikhao, ya GitHub pe issue kholo: github.com/DIGIRGCLOUD/DIGIRGCLIPPINGFREE"
+    Write-Host "  Madad: ye log aur error kisi AI agent (Claude/ChatGPT) ko dikhao, ya GitHub pe issue kholo: github.com/zingi123/cliping"
     exit 1
 }

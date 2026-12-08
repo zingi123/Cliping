@@ -1,4 +1,4 @@
-# ZONGI / DIGIRGCLIPPINGFREE — Phase 1–9 + Phase 3 Saved Checkpoint
+# ZONGI — Phase 1–9 + Phase 3 Saved Checkpoint
 
 **Project Root:** `D:/DIGIRGCLIPPINGFREE-main`  
 **Theme:** ZONGI — AURORA VISUAL DESIGN SYSTEM (`#080B16` Midnight Black, `#10172A` Deep Navy, `#8B5CF6` Aurora Purple, `#3B82F6` Electric Blue, `#22D3EE` Neon Cyan, `#EC4899` Aurora Pink)  

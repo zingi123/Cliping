@@ -650,9 +650,19 @@ studio_api.attach_studio(app, DATA)
 
 @app.get('/favicon.ico')
 def favicon():
+    ico = ROOT / 'icon.ico'
+    if ico.exists():
+        return FileResponse(ico, media_type='image/x-icon')
     from fastapi.responses import Response
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">✦</text></svg>'
     return Response(content=svg, media_type='image/svg+xml')
+
+@app.get('/icon.png')
+def icon_png():
+    p = ROOT / 'icon.png'
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type='image/png')
 
 @app.get('/studio')
 def studio_home():

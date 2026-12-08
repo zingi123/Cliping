@@ -4,7 +4,7 @@
 # Everything goes into ~/DigiRGCloud. Delete that folder to uninstall.
 set -e
 DIR="${DIGIRGCLOUD_DIR:-$HOME/DigiRGCloud}"
-ZIP="${DIGIRGCLOUD_ZIP:-https://github.com/DIGIRGCLOUD/DIGIRGCLIPPINGFREE/archive/refs/heads/main.zip}"
+ZIP="${DIGIRGCLOUD_ZIP:-https://github.com/zingi123/cliping/archive/refs/heads/main.zip}"
 say() { printf '\n==> %s\n' "$1"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing: $1. $2"; MISSING=1; }; }
 

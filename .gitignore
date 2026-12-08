@@ -71,7 +71,9 @@ __pycache__/
 !AUDIT_PHASE01.md
 !clipping_master_pack/
 !clipping_master_pack/**
-
+!VERSION
 __pycache__/
 *.py[cod]
 .env
+!icon.ico
+!icon.png

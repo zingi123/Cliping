@@ -3,7 +3,7 @@ Put this file next to app.py. Keeps user data (.venv, data, .env, ffmpeg) untouc
 import json, os, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 
-REPO = "DIGIRGCLOUD/DIGIRGCLIPPINGFREE"          # <- your GitHub  owner/repo
+REPO = "zingi123/cliping"                          # <- your GitHub  owner/repo
 ROOT = Path(__file__).resolve().parent
 KEEP = {"data", ".venv", ".env", "ffmpeg", "__pycache__", ".git"}
 UA = {"User-Agent": "DigiRGCloud-Updater"}
