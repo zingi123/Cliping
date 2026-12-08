@@ -737,18 +737,6 @@ def attach_studio(app, data_dir):
         except Exception as exc:
             raise HTTPException(400, str(exc))
 
-
-def _focus_desktop_window(title: str = "DigiRGCloud") -> None:
-    try:
-        import ctypes
-        user32 = ctypes.windll.user32
-        hwnd = user32.FindWindowW(None, title)
-        if hwnd:
-            user32.ShowWindow(hwnd, 9)
-            user32.SetForegroundWindow(hwnd)
-    except Exception:
-        pass
-
     @app.get('/studio-api/oauth/google/callback')
     def api_google_oauth_callback(state: str = '', code: str = '', error: str = ''):
         if error:
